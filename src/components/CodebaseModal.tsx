@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Code, Download, Copy, Check, X, FileText, Terminal, Layers } from 'lucide-react';
 import JSZip from 'jszip';
+import { safeFetchJson } from '../utils/safeFetchJson';
 
 interface CodebaseModalProps {
   isOpen: boolean;
@@ -9,24 +10,24 @@ interface CodebaseModalProps {
 
 export const CodebaseModal: React.FC<CodebaseModalProps> = ({ isOpen, onClose }) => {
   const [files, setFiles] = useState<Record<string, string>>({});
-  const [selectedFile, setSelectedFile] = useState<string>('atlas_core.py');
+  const [selectedFile, setSelectedFile] = useState<string>('launch_atlas.py');
   const [copied, setCopied] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
 
   useEffect(() => {
-    if (isOpen) {
-      fetch('/api/codebase')
-        .then(res => res.json())
-        .then(data => {
-          setFiles(data);
-          if (data['atlas_core.py']) {
-            setSelectedFile('atlas_core.py');
-          }
-        })
-        .catch(err => {
-          console.warn('Failed to load codebase:', err);
-        });
-    }
+    if (!isOpen) return;
+    safeFetchJson<Record<string, string>>('/api/codebase').then((result) => {
+      if (result.ok && result.data) {
+        setFiles(result.data);
+        if (result.data['launch_atlas.py']) {
+          setSelectedFile('launch_atlas.py');
+        } else if (result.data['atlas_core.py']) {
+          setSelectedFile('atlas_core.py');
+        }
+      } else if (result.error) {
+        console.warn('Failed to load codebase:', result.error);
+      }
+    });
   }, [isOpen]);
 
   if (!isOpen) return null;
@@ -46,10 +47,9 @@ export const CodebaseModal: React.FC<CodebaseModalProps> = ({ isOpen, onClose })
       Object.entries(files).forEach(([name, content]) => {
         zip.file(name, content);
       });
-      // Include sample .env file
       zip.file(
         '.env',
-        '# Atlas Environment Configuration\nGEMINI_API_KEY=\nATLAS_MODEL=gemini-3.8-flash\nELEVENLABS_API_KEY=\nELEVENLABS_VOICE_ID=pNInz6obpgDQGcFmaJgB\nOPENWEATHER_API_KEY=\n'
+        '# Atlas Environment Configuration\nGEMINI_API_KEY=\nATLAS_MODEL=gemini-4-hydrogen\nELEVENLABS_API_KEY=\nELEVENLABS_VOICE_ID=pNInz6obpgDQGcFmaJgB\nOPENWEATHER_API_KEY=\nATLAS_BRIDGE_PORT=8765\nSMTP_HOST=smtp.gmail.com\nSMTP_PORT=587\nSMTP_USER=\nSMTP_PASS=\nIMAP_HOST=imap.gmail.com\n'
       );
 
       const blob = await zip.generateAsync({ type: 'blob' });
@@ -69,7 +69,7 @@ export const CodebaseModal: React.FC<CodebaseModalProps> = ({ isOpen, onClose })
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md animate-fade-in">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md">
       <div className="w-full max-w-5xl bg-slate-950 border border-cyan-500/30 rounded-2xl shadow-2xl overflow-hidden flex flex-col h-[700px]">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 bg-slate-900 border-b border-cyan-500/20">
@@ -77,10 +77,10 @@ export const CodebaseModal: React.FC<CodebaseModalProps> = ({ isOpen, onClose })
             <Layers className="w-5 h-5 text-cyan-400" />
             <div>
               <h2 className="font-cyber text-lg font-bold text-slate-100 tracking-wide">
-                ATLAS PYTHON DESKTOP ENGINE (WINDOWS CODEBASE)
+                ATLAS PYTHON DESKTOP SUITE (WINDOWS CODEBASE)
               </h2>
               <p className="font-mono text-xs text-slate-400">
-                Official Google GenAI Python SDK Architecture with SAPI5 Audio & Security Blocklists
+                Standalone PyWebView Launcher · OpenWakeWord Daemon · PyAutoGUI &amp; PyGetWindow Agent · SQLite Memory
               </p>
             </div>
           </div>
@@ -95,7 +95,7 @@ export const CodebaseModal: React.FC<CodebaseModalProps> = ({ isOpen, onClose })
             </button>
             <button
               onClick={onClose}
-              className="text-slate-400 hover:text-red-400 transition-colors p-1"
+              className="text-slate-400 hover:text-red-400 transition-colors p-1 cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -105,10 +105,10 @@ export const CodebaseModal: React.FC<CodebaseModalProps> = ({ isOpen, onClose })
         {/* Content Area */}
         <div className="flex-1 flex overflow-hidden">
           {/* File Explorer Sidebar */}
-          <div className="w-60 bg-slate-950/80 border-r border-cyan-500/20 p-3 flex flex-col justify-between">
+          <div className="w-64 bg-slate-950/80 border-r border-cyan-500/20 p-3 flex flex-col justify-between overflow-y-auto">
             <div>
               <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400 block px-2 mb-2 font-semibold">
-                Architecture Files
+                Desktop Agent Files
               </span>
               <div className="space-y-1">
                 {Object.keys(files).map((fileName) => (
@@ -121,20 +121,20 @@ export const CodebaseModal: React.FC<CodebaseModalProps> = ({ isOpen, onClose })
                         : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
                     }`}
                   >
-                    {fileName.endsWith('.py') && <Code className="w-3.5 h-3.5 text-cyan-400" />}
-                    {fileName.endsWith('.bat') && <Terminal className="w-3.5 h-3.5 text-amber-400" />}
-                    {fileName.endsWith('.txt') && <FileText className="w-3.5 h-3.5 text-emerald-400" />}
-                    {fileName.endsWith('.md') && <FileText className="w-3.5 h-3.5 text-blue-400" />}
+                    {fileName.endsWith('.py') && <Code className="w-3.5 h-3.5 text-cyan-400 shrink-0" />}
+                    {fileName.endsWith('.bat') && <Terminal className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
+                    {fileName.endsWith('.txt') && <FileText className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+                    {fileName.endsWith('.md') && <FileText className="w-3.5 h-3.5 text-blue-400 shrink-0" />}
                     <span className="truncate">{fileName}</span>
                   </button>
                 ))}
               </div>
             </div>
 
-            {/* Quick Batch Launcher Tip */}
-            <div className="bg-slate-900/60 p-2.5 rounded-lg border border-slate-800 text-[11px] font-mono text-slate-400">
-              <span className="text-cyan-400 font-semibold block mb-1">1-Click Launch:</span>
-              Run <code className="text-slate-200">run_atlas.bat</code> on Windows 10/11 to start automated venv setup.
+            <div className="bg-slate-900/60 p-2.5 rounded-lg border border-slate-800 text-[11px] font-mono text-slate-400 mt-3">
+              <span className="text-cyan-400 font-semibold block mb-1">1-Click Desktop Launch:</span>
+              Run <code className="text-slate-200">run_atlas.bat</code> or{' '}
+              <code className="text-slate-200">python launch_atlas.py</code> on Windows 10/11.
             </div>
           </div>
 

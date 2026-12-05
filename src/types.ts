@@ -7,12 +7,23 @@ export interface Message {
   toolCalls?: ToolExecutionResult[];
   modelUsed?: string;
   isAudioPlaying?: boolean;
+  visionSnapshot?: string;
+  chainedSteps?: number;
+  isProactiveAlert?: boolean;
 }
 
 export interface ToolExecutionResult {
   name: string;
   args: any;
   result: any;
+  step?: number;
+}
+
+export interface ProcessInfo {
+  pid: number;
+  name: string;
+  cpu: number;
+  mem: number;
 }
 
 export interface SystemSpecs {
@@ -23,11 +34,17 @@ export interface SystemSpecs {
     cores_logical: number;
     cores_physical: number;
     frequency_mhz: number | string;
+    temperature?: number | null;
   };
   memory: {
     total_gb: number;
     used_gb: number;
     usage_percent: number;
+  };
+  gpu?: {
+    model: string;
+    vram_mb: number;
+    utilization_percent?: number | null;
   };
   disk: {
     mount: string;
@@ -40,6 +57,14 @@ export interface SystemSpecs {
     percent: number;
     power_plugged: boolean;
   };
+  network?: {
+    iface: string;
+    rx_kbps: number;
+    tx_kbps: number;
+    active_connections: number;
+  };
+  top_processes?: ProcessInfo[];
+  uptime_seconds?: number;
   boot_time: string;
 }
 
@@ -58,3 +83,92 @@ export interface WeatherData {
     condition: string;
   }>;
 }
+
+export interface ProactiveAlert {
+  id: string;
+  severity: 'info' | 'warning' | 'critical';
+  category: 'cpu' | 'memory' | 'battery' | 'disk' | 'downloads' | 'network' | 'vision';
+  title: string;
+  message: string;
+  timestamp: string;
+  acknowledged?: boolean;
+}
+
+export interface PendingEmailDraft {
+  id: string;
+  to: string;
+  subject: string;
+  body: string;
+  createdAt: string;
+  status: 'pending_confirmation' | 'sent' | 'cancelled';
+}
+
+export interface AgentBridgeStatus {
+  connected: boolean;
+  url: string;
+  platform?: string;
+  capabilities?: string[];
+  lastChecked: string;
+}
+
+export interface MemoryPreferences {
+  commanderTitle: 'Sir' | 'Madam';
+  watchThresholds: {
+    cpu: number;
+    memory: number;
+    battery: number;
+  };
+}
+
+export interface MemoryState {
+  preferences: MemoryPreferences;
+  projectContext: Array<{
+    id: string;
+    note: string;
+    createdAt: string;
+  }>;
+  directives: Array<{
+    id: string;
+    role: 'user' | 'assistant';
+    content: string;
+    timestamp: string;
+    commanderTitle?: 'Sir' | 'Madam';
+    tools?: string[];
+  }>;
+  diagnostics: Array<{
+    id: string;
+    timestamp: string;
+    summary: string;
+    cpu: number;
+    memory: number;
+  }>;
+}
+
+export interface PredictiveIntent {
+  id: string;
+  headline: string;
+  rationale: string;
+  suggestedDirective: string;
+  suggestedProtocol?: string;
+  confidence: number;
+  category: 'briefing' | 'workflow' | 'optimization' | 'communications' | 'focus';
+  timeContext: string;
+  generatedAt: string;
+}
+
+export interface SynthesizedSkill {
+  name: string;
+  description: string;
+  filePath: string;
+  createdAt: string;
+  astVerified: boolean;
+  lastRunAt?: string;
+}
+
+export interface SubAgentStatus {
+  orchestrator: 'active' | 'standby';
+  sentinel: 'active' | 'alert' | 'standby';
+  executor: 'active' | 'standby';
+  activeLabel?: string;
+}
+
