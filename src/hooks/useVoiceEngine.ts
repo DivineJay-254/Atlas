@@ -19,9 +19,30 @@ export interface VoiceEngineState {
   wakeStatusNote: string;
   toggleMic: () => void;
   toggleAlwaysOnWakeWord: () => void;
+  muteMic: (note?: string) => void;
+  unmuteMic: () => void;
 }
 
 const DEFAULT_BARS = [12, 18, 26, 20, 14, 24, 30, 18, 12, 22, 28, 16];
+
+// Voice anti-false-trigger thresholds
+const MIN_SPEECH_CONFIDENCE = 0.6;
+const MIN_WAKE_WORD_CONFIDENCE = 0.65;
+const MIN_UTTERANCE_DURATION_MS = 450;
+const MIN_DIRECTIVE_CHARS = 4;
+const ECHO_COOLDOWN_MS = 700;
+
+const WAKE_WORD_RE = /\b(?:hey\s+|ok(?:ay)?\s+)?atlas\b[,:\s]*/i;
+const SHUT_UP_RE =
+  /\b(?:(?:hey\s+)?atlas[\s,]+)?(?:shut\s+up|be\s+quiet|quiet\s+down|stop\s+talking|stop\s+listening|mute\s+(?:the\s+)?mic|mic\s+off|go\s+to\s+sleep|silence)\b/i;
+const AMBIENT_FILLER_RE = /^(?:uh+|um+|ah+|eh+|hm+|mm+|oh+|yeah|yes|no|ok|okay|huh|hmm)$/i;
+
+function isMeaningfulSpeech(text: string): boolean {
+  const cleaned = text.replace(/[^\w\s]/g, '').trim();
+  if (cleaned.length < MIN_DIRECTIVE_CHARS) return false;
+  if (AMBIENT_FILLER_RE.test(cleaned)) return false;
+  return true;
+}
 
 export function useVoiceEngine({
   status,
@@ -31,19 +52,27 @@ export function useVoiceEngine({
   onBargeIn,
   setVoicePitchHz,
 }: UseVoiceEngineOptions): VoiceEngineState {
-  const [isMicActive, setIsMicActive] = useState(false);
-  const [alwaysOnWakeWord, setAlwaysOnWakeWord] = useState(false);
+  // Default ON unless commander says "shut up" or manually toggles mic off
+  const [isMicActive, setIsMicActive] = useState(true);
+  const [alwaysOnWakeWord, setAlwaysOnWakeWord] = useState(true);
   const [awakeUntil, setAwakeUntil] = useState<number>(0);
   const [interimTranscript, setInterimTranscript] = useState('');
   const [audioLevel, setAudioLevel] = useState(0);
   const [waveformBars, setWaveformBars] = useState<number[]>(DEFAULT_BARS);
-  const [wakeStatusNote, setWakeStatusNote] = useState<string>('');
+  const [wakeStatusNote, setWakeStatusNote] = useState<string>(
+    'Mic live — say "Atlas ..." to command or "shut up" to mute'
+  );
 
   const recognitionRef = useRef<any>(null);
+  const recognitionRunningRef = useRef(false);
   const audioContextRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const animFrameRef = useRef<number | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
+  const speechStartAtRef = useRef<number | null>(null);
+  const micSuppressedByUserRef = useRef(false);
+  const prevStatusRef = useRef(status);
+  const speakingEndedAtRef = useRef<number>(0);
 
   const statusRef = useRef(status);
   const isMicActiveRef = useRef(isMicActive);
@@ -64,142 +93,65 @@ export function useVoiceEngine({
   onBargeInRef.current = onBargeIn;
   onTitleChangeRef.current = onCommanderTitleChange;
 
+  useEffect(() => {
+    if (prevStatusRef.current === 'SPEAKING' && status !== 'SPEAKING') {
+      speakingEndedAtRef.current = Date.now();
+    }
+    prevStatusRef.current = status;
+  }, [status]);
+
   const triggerBargeInIfSpeaking = useCallback(() => {
     const now = Date.now();
-    if (statusRef.current === 'SPEAKING' && now - lastBargeInRef.current > 400) {
+    if (statusRef.current === 'SPEAKING' && now - lastBargeInRef.current > 500) {
       lastBargeInRef.current = now;
       onBargeInRef.current();
     }
   }, []);
 
-  // Synthetic harmonic waveform pulse when Atlas is speaking or computing without active mic stream
-  useEffect(() => {
-    if (isMicActive) return;
-    if (status !== 'SPEAKING' && status !== 'COMPUTING') {
-      setWaveformBars(DEFAULT_BARS);
-      return;
+  const stopAudioAnalysis = useCallback(() => {
+    if (animFrameRef.current) {
+      cancelAnimationFrame(animFrameRef.current);
+      animFrameRef.current = null;
     }
-    let phase = 0;
-    const timer = setInterval(() => {
-      phase += 0.45;
-      const next = Array.from({ length: 12 }, (_, idx) => {
-        const amp = status === 'SPEAKING' ? 68 : 42;
-        const val = 18 + Math.abs(Math.sin(phase + idx * 0.55)) * amp;
-        return Math.round(val);
-      });
-      setWaveformBars(next);
-    }, 90);
-    return () => clearInterval(timer);
-  }, [isMicActive, status]);
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
+    if (audioContextRef.current) {
+      audioContextRef.current.close().catch(() => {});
+      audioContextRef.current = null;
+    }
+    analyserRef.current = null;
+    setAudioLevel(0);
+    setWaveformBars(DEFAULT_BARS);
+  }, []);
 
-  useEffect(() => {
-    const SpeechRecognition =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SpeechRecognition) return;
-
-    const recognition = new SpeechRecognition();
-    recognition.continuous = true;
-    recognition.interimResults = true;
-    recognition.lang = 'en-US';
-
-    recognition.onresult = (event: any) => {
-      let interim = '';
-      let final = '';
-
-      for (let i = event.resultIndex; i < event.results.length; ++i) {
-        if (event.results[i].isFinal) {
-          final += event.results[i][0].transcript;
-        } else {
-          interim += event.results[i][0].transcript;
-        }
-      }
-
-      if (interim.trim()) {
-        setInterimTranscript(interim.trim());
-        if (
-          !alwaysOnRef.current ||
-          interim.toLowerCase().includes('atlas') ||
-          Date.now() < awakeUntilRef.current
-        ) {
-          triggerBargeInIfSpeaking();
-        }
-      }
-
-      if (final && final.trim()) {
-        const cleanFinal = final.trim();
-        setInterimTranscript('');
-
-        if (alwaysOnRef.current) {
-          const lower = cleanFinal.toLowerCase();
-          const wakeMatch = lower.match(/\b(?:hey\s+|ok(?:ay)?\s+)?atlas\b[,:\s]*/i);
-
-          if (wakeMatch) {
-            triggerBargeInIfSpeaking();
-            const stripped = cleanFinal
-              .replace(/\b(?:hey\s+|ok(?:ay)?\s+)?atlas\b[,:\s]*/i, '')
-              .trim();
-            if (stripped.length > 0) {
-              setAwakeUntil(0);
-              setWakeStatusNote(`Wake command accepted: "${stripped}"`);
-              onVoiceDirectiveRef.current(stripped);
-            } else {
-              setAwakeUntil(Date.now() + 12_000);
-              setWakeStatusNote('Wake word "Atlas" detected — listening for directive...');
-            }
-          } else if (Date.now() < awakeUntilRef.current) {
-            triggerBargeInIfSpeaking();
-            setAwakeUntil(0);
-            setWakeStatusNote(`Directive captured: "${cleanFinal}"`);
-            onVoiceDirectiveRef.current(cleanFinal);
-          } else {
-            setWakeStatusNote(`Standby (heard "${cleanFinal.slice(0, 28)}..." — say "Atlas")`);
-          }
-        } else {
-          triggerBargeInIfSpeaking();
-          onVoiceDirectiveRef.current(cleanFinal);
-        }
-      }
-    };
-
-    recognition.onerror = (err: any) => {
-      if (err?.error !== 'no-speech' && err?.error !== 'aborted') {
-        console.warn('Speech recognition warning:', err?.error || err);
-      }
-    };
-
-    recognition.onend = () => {
-      if (isMicActiveRef.current || alwaysOnRef.current) {
-        setTimeout(() => {
-          if (isMicActiveRef.current || alwaysOnRef.current) {
-            try {
-              recognition.start();
-            } catch {
-              // Already started
-            }
-          }
-        }, 250);
-      }
-    };
-
-    recognitionRef.current = recognition;
-
-    return () => {
-      try {
-        recognition.stop();
-      } catch {
-        // Ignore
-      }
-    };
-  }, [triggerBargeInIfSpeaking]);
-
-  const startAudioAnalysis = async () => {
+  const startAudioAnalysis = useCallback(async () => {
+    if (audioContextRef.current && audioContextRef.current.state === 'suspended') {
+      audioContextRef.current.resume().catch(() => {});
+    }
     if (mediaStreamRef.current) return;
+    if (!navigator.mediaDevices?.getUserMedia) return;
+
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      if (!isMicActiveRef.current || micSuppressedByUserRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       mediaStreamRef.current = stream;
 
       const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
       audioContextRef.current = audioCtx;
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume().catch(() => {});
+      }
 
       const analyser = audioCtx.createAnalyser();
       analyser.fftSize = 2048;
@@ -232,9 +184,10 @@ export function useVoiceEngine({
         }
         setWaveformBars(bars);
 
-        if (rms > 0.055 && statusRef.current === 'SPEAKING') {
+        // Require sustained loud energy + awake window before acoustic barge-in
+        if (rms > 0.11 && statusRef.current === 'SPEAKING') {
           loudFrames += 1;
-          if (loudFrames >= 4 && (!alwaysOnRef.current || Date.now() < awakeUntilRef.current)) {
+          if (loudFrames >= 12 && Date.now() < awakeUntilRef.current) {
             triggerBargeInIfSpeaking();
             loudFrames = 0;
           }
@@ -242,7 +195,12 @@ export function useVoiceEngine({
           loudFrames = 0;
         }
 
-        if (rms > 0.02) {
+        // Skip pitch estimation while Atlas is speaking so speakers don't flip Sir/Madam
+        const inEchoWindow =
+          statusRef.current === 'SPEAKING' ||
+          Date.now() - speakingEndedAtRef.current < ECHO_COOLDOWN_MS;
+
+        if (!inEchoWindow && rms > 0.025) {
           let bestOffset = -1;
           let bestCorrelation = 0;
           const sampleRate = audioCtx.sampleRate;
@@ -277,47 +235,17 @@ export function useVoiceEngine({
       };
 
       detectPitchAndVolume();
-    } catch (err) {
-      console.warn('Microphone access denied or audio context failed:', err);
-    }
-  };
-
-  const stopAudioAnalysis = () => {
-    if (animFrameRef.current) {
-      cancelAnimationFrame(animFrameRef.current);
-      animFrameRef.current = null;
-    }
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
-      mediaStreamRef.current = null;
-    }
-    if (audioContextRef.current) {
-      audioContextRef.current.close().catch(() => {});
-      audioContextRef.current = null;
-    }
-    analyserRef.current = null;
-    setAudioLevel(0);
-    setWaveformBars(DEFAULT_BARS);
-  };
-
-  useEffect(() => {
-    return () => {
-      stopAudioAnalysis();
-    };
-  }, []);
-
-  const startListeningHardware = () => {
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.start();
-      } catch {
-        // Already running
+    } catch (err: any) {
+      const name = err?.name || '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        setWakeStatusNote('Click anywhere or allow mic permission to arm always-on voice');
       }
     }
-    startAudioAnalysis();
-  };
+  }, [setVoicePitchHz, triggerBargeInIfSpeaking]);
 
-  const stopListeningHardware = () => {
+  const stopListeningHardware = useCallback(() => {
+    speechStartAtRef.current = null;
+    recognitionRunningRef.current = false;
     if (recognitionRef.current) {
       try {
         recognitionRef.current.stop();
@@ -326,35 +254,307 @@ export function useVoiceEngine({
       }
     }
     stopAudioAnalysis();
-  };
+  }, [stopAudioAnalysis]);
 
-  const toggleMic = () => {
-    if (isMicActive) {
+  const startListeningHardware = useCallback(() => {
+    if (micSuppressedByUserRef.current) return;
+    speechStartAtRef.current = null;
+    if (recognitionRef.current && !recognitionRunningRef.current) {
+      try {
+        recognitionRef.current.start();
+        recognitionRunningRef.current = true;
+      } catch {
+        // Already running or awaiting user gesture
+      }
+    }
+    void startAudioAnalysis();
+  }, [startAudioAnalysis]);
+
+  const muteMic = useCallback(
+    (note?: string) => {
+      micSuppressedByUserRef.current = true;
+      isMicActiveRef.current = false;
+      alwaysOnRef.current = false;
       setIsMicActive(false);
       setAlwaysOnWakeWord(false);
       setAwakeUntil(0);
-      setWakeStatusNote('');
+      setInterimTranscript('');
+      setWakeStatusNote(
+        note || 'Mic muted ("shut up") — tap orb or say/type "mic on" to resume'
+      );
       stopListeningHardware();
+    },
+    [stopListeningHardware]
+  );
+
+  const unmuteMic = useCallback(() => {
+    micSuppressedByUserRef.current = false;
+    isMicActiveRef.current = true;
+    alwaysOnRef.current = true;
+    setIsMicActive(true);
+    setAlwaysOnWakeWord(true);
+    setAwakeUntil(0);
+    setWakeStatusNote('Mic live — say "Atlas ..." to command or "shut up" to mute');
+    startListeningHardware();
+  }, [startListeningHardware]);
+
+  // Synthetic harmonic waveform pulse when Atlas is speaking or computing without active mic stream
+  useEffect(() => {
+    if (isMicActive) return;
+    if (status !== 'SPEAKING' && status !== 'COMPUTING') {
+      setWaveformBars(DEFAULT_BARS);
+      return;
+    }
+    let phase = 0;
+    const timer = setInterval(() => {
+      phase += 0.45;
+      const next = Array.from({ length: 12 }, (_, idx) => {
+        const amp = status === 'SPEAKING' ? 68 : 42;
+        const val = 18 + Math.abs(Math.sin(phase + idx * 0.55)) * amp;
+        return Math.round(val);
+      });
+      setWaveformBars(next);
+    }, 90);
+    return () => clearInterval(timer);
+  }, [isMicActive, status]);
+
+  useEffect(() => {
+    const SpeechRecognition =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+
+    if (SpeechRecognition) {
+      const recognition = new SpeechRecognition();
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang = 'en-US';
+
+      recognition.onstart = () => {
+        recognitionRunningRef.current = true;
+      };
+
+      recognition.onspeechstart = () => {
+        if (speechStartAtRef.current === null) {
+          speechStartAtRef.current = Date.now();
+        }
+      };
+
+      recognition.onsoundstart = () => {
+        if (speechStartAtRef.current === null) {
+          speechStartAtRef.current = Date.now();
+        }
+      };
+
+      recognition.onresult = (event: any) => {
+        if (micSuppressedByUserRef.current || !isMicActiveRef.current) return;
+
+        let interim = '';
+        let final = '';
+        let confidenceSum = 0;
+        let confidenceCount = 0;
+
+        for (let i = event.resultIndex; i < event.results.length; ++i) {
+          const alt = event.results[i][0];
+          if (event.results[i].isFinal) {
+            final += alt.transcript;
+            if (typeof alt.confidence === 'number' && alt.confidence > 0) {
+              confidenceSum += alt.confidence;
+              confidenceCount += 1;
+            }
+          } else {
+            interim += alt.transcript;
+          }
+        }
+
+        // Immediate "shut up" / "stop listening" / "mic off" check — works even mid-speech
+        const combinedPreview = `${final} ${interim}`.trim();
+        if (combinedPreview && SHUT_UP_RE.test(combinedPreview)) {
+          speechStartAtRef.current = null;
+          setInterimTranscript('');
+          onBargeInRef.current();
+          muteMic('Mic muted ("shut up") — tap orb or say/type "mic on" to resume');
+          return;
+        }
+
+        // Suppress self-echo while Atlas is speaking or right after TTS stops
+        const now = Date.now();
+        const inEchoCooldown =
+          statusRef.current === 'SPEAKING' ||
+          now - speakingEndedAtRef.current < ECHO_COOLDOWN_MS;
+
+        if (inEchoCooldown) {
+          if (interim.trim() && WAKE_WORD_RE.test(interim)) {
+            triggerBargeInIfSpeaking();
+          } else {
+            speechStartAtRef.current = null;
+            setInterimTranscript('');
+            return;
+          }
+        }
+
+        if (interim.trim()) {
+          if (speechStartAtRef.current === null) {
+            speechStartAtRef.current = Date.now();
+          }
+          setInterimTranscript(interim.trim());
+          const durationSoFar = Date.now() - speechStartAtRef.current;
+          if (
+            durationSoFar >= 300 &&
+            (!alwaysOnRef.current ||
+              WAKE_WORD_RE.test(interim) ||
+              Date.now() < awakeUntilRef.current)
+          ) {
+            triggerBargeInIfSpeaking();
+          }
+        }
+
+        if (final && final.trim()) {
+          const cleanFinal = final.trim();
+          const utteranceDurationMs = speechStartAtRef.current
+            ? Date.now() - speechStartAtRef.current
+            : MIN_UTTERANCE_DURATION_MS;
+          speechStartAtRef.current = null;
+          setInterimTranscript('');
+
+          if (SHUT_UP_RE.test(cleanFinal)) {
+            onBargeInRef.current();
+            muteMic('Mic muted ("shut up") — tap orb or say/type "mic on" to resume');
+            return;
+          }
+
+          const avgConfidence = confidenceCount > 0 ? confidenceSum / confidenceCount : null;
+          const meetsConfidence =
+            avgConfidence === null || avgConfidence >= MIN_SPEECH_CONFIDENCE;
+          const meetsDuration = utteranceDurationMs >= MIN_UTTERANCE_DURATION_MS;
+
+          if (!meetsConfidence) {
+            setWakeStatusNote(
+              `Ignored low-confidence audio (${Math.round((avgConfidence || 0) * 100)}%)`
+            );
+            return;
+          }
+
+          if (alwaysOnRef.current) {
+            const wakeMatch = cleanFinal.match(WAKE_WORD_RE);
+
+            if (wakeMatch) {
+              const wakeConfidenceOk =
+                avgConfidence === null || avgConfidence >= MIN_WAKE_WORD_CONFIDENCE;
+              if (!wakeConfidenceOk) {
+                setWakeStatusNote('Ignored uncertain wake-word match');
+                return;
+              }
+
+              const stripped = cleanFinal.replace(WAKE_WORD_RE, '').trim();
+              if (stripped.length > 0) {
+                if (SHUT_UP_RE.test(stripped)) {
+                  onBargeInRef.current();
+                  muteMic('Mic muted ("shut up") — tap orb or say/type "mic on" to resume');
+                  return;
+                }
+                if (!meetsDuration || !isMeaningfulSpeech(stripped)) {
+                  setWakeStatusNote('Ignored short accidental utterance after "Atlas"');
+                  return;
+                }
+                triggerBargeInIfSpeaking();
+                setAwakeUntil(0);
+                setWakeStatusNote(`Wake command accepted: "${stripped}"`);
+                onVoiceDirectiveRef.current(stripped);
+              } else {
+                triggerBargeInIfSpeaking();
+                setAwakeUntil(Date.now() + 10_000);
+                setWakeStatusNote('Wake word "Atlas" confirmed — listening for directive...');
+              }
+            } else if (Date.now() < awakeUntilRef.current) {
+              if (!meetsDuration || !isMeaningfulSpeech(cleanFinal)) {
+                setWakeStatusNote('Ignored short background noise during wake window');
+                return;
+              }
+              triggerBargeInIfSpeaking();
+              setAwakeUntil(0);
+              setWakeStatusNote(`Directive captured: "${cleanFinal}"`);
+              onVoiceDirectiveRef.current(cleanFinal);
+            } else {
+              setWakeStatusNote('Mic live — say "Atlas ..." to command or "shut up" to mute');
+            }
+          } else {
+            if (!meetsDuration || !isMeaningfulSpeech(cleanFinal)) {
+              setWakeStatusNote('Ignored short or ambient background utterance');
+              return;
+            }
+            triggerBargeInIfSpeaking();
+            onVoiceDirectiveRef.current(cleanFinal);
+          }
+        }
+      };
+
+      recognition.onerror = (err: any) => {
+        speechStartAtRef.current = null;
+        recognitionRunningRef.current = false;
+        if (err?.error === 'not-allowed' || err?.error === 'service-not-allowed') {
+          setWakeStatusNote('Allow microphone permission or tap the Arc Core to speak');
+          return;
+        }
+        if (err?.error !== 'no-speech' && err?.error !== 'aborted') {
+          console.warn('Speech recognition warning:', err?.error || err);
+        }
+      };
+
+      recognition.onend = () => {
+        speechStartAtRef.current = null;
+        recognitionRunningRef.current = false;
+        if ((isMicActiveRef.current || alwaysOnRef.current) && !micSuppressedByUserRef.current) {
+          setTimeout(() => {
+            if ((isMicActiveRef.current || alwaysOnRef.current) && !micSuppressedByUserRef.current) {
+              try {
+                recognition.start();
+                recognitionRunningRef.current = true;
+              } catch {
+                // Already started or requires user gesture
+              }
+            }
+          }, 280);
+        }
+      };
+
+      recognitionRef.current = recognition;
+    }
+
+    // Auto-arm microphone immediately on startup unless suppressed
+    startListeningHardware();
+
+    // Ensure browser audio/mic unlocks on first user gesture if pre-gesture start was blocked
+    const armOnFirstGesture = () => {
+      if (isMicActiveRef.current && !micSuppressedByUserRef.current) {
+        startListeningHardware();
+      }
+    };
+    window.addEventListener('pointerdown', armOnFirstGesture, { passive: true });
+    window.addEventListener('keydown', armOnFirstGesture, { passive: true });
+
+    return () => {
+      window.removeEventListener('pointerdown', armOnFirstGesture);
+      window.removeEventListener('keydown', armOnFirstGesture);
+      stopListeningHardware();
+    };
+  }, [muteMic, startListeningHardware, stopListeningHardware, triggerBargeInIfSpeaking]);
+
+  const toggleMic = () => {
+    if (isMicActive) {
+      muteMic('Microphone off — tap orb to resume');
     } else {
+      micSuppressedByUserRef.current = false;
       setAlwaysOnWakeWord(false);
       setIsMicActive(true);
-      setWakeStatusNote('Direct voice stream active (barge-in enabled)');
+      setWakeStatusNote('Direct voice stream active (say "shut up" anytime to mute)');
       startListeningHardware();
     }
   };
 
   const toggleAlwaysOnWakeWord = () => {
     if (alwaysOnWakeWord) {
-      setAlwaysOnWakeWord(false);
-      setIsMicActive(false);
-      setAwakeUntil(0);
-      setWakeStatusNote('');
-      stopListeningHardware();
+      muteMic('Wake word muted — tap orb to resume');
     } else {
-      setAlwaysOnWakeWord(true);
-      setIsMicActive(true);
-      setWakeStatusNote('Always-On Wake Word armed — say "Atlas ..."');
-      startListeningHardware();
+      unmuteMic();
     }
   };
 
@@ -368,5 +568,7 @@ export function useVoiceEngine({
     wakeStatusNote,
     toggleMic,
     toggleAlwaysOnWakeWord,
+    muteMic,
+    unmuteMic,
   };
 }

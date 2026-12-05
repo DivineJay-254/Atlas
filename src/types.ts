@@ -108,16 +108,37 @@ export interface AgentBridgeStatus {
   url: string;
   platform?: string;
   capabilities?: string[];
+  securityLocked?: boolean;
+  rollbackCount?: number;
   lastChecked: string;
 }
 
+export type AtlasModelId = 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite';
+
 export interface MemoryPreferences {
   commanderTitle: 'Sir' | 'Madam';
+  atlasModel?: AtlasModelId;
+  securityLocked?: boolean;
   watchThresholds: {
     cpu: number;
     memory: number;
     battery: number;
   };
+}
+
+export interface SecurityStatus {
+  locked: boolean;
+  pinConfigured: boolean;
+  envPinActive: boolean;
+  pendingCount: number;
+}
+
+export interface PendingPinAction {
+  id: string;
+  toolName: string;
+  category: 'terminal' | 'email' | 'files' | 'system';
+  summary: string;
+  createdAt: string;
 }
 
 export interface MemoryState {

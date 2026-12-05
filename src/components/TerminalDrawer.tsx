@@ -13,7 +13,7 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
   onRunCommand
 }) => {
   const [command, setCommand] = useState('');
-  const [history, setHistory] = useState<Array<{ cmd: string; output: string; status: 'success' | 'blocked' | 'error' }>>([
+  const [history, setHistory] = useState<Array<{ cmd: string; output: string; status: 'success' | 'blocked' | 'error' | 'pin_required' }>>([
     {
       cmd: 'Get-ExecutionPolicy',
       output: 'RemoteSigned - Atlas security rails active.',
@@ -34,12 +34,20 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
 
     try {
       const res = await onRunCommand(currentCmd);
+      const nextStatus: 'success' | 'blocked' | 'error' | 'pin_required' =
+        res?.status === 'pin_required'
+          ? 'pin_required'
+          : res?.status === 'blocked'
+          ? 'blocked'
+          : res?.status === 'error'
+          ? 'error'
+          : 'success';
       setHistory(prev => [
         ...prev,
         {
           cmd: currentCmd,
           output: res?.stdout || res?.error || res?.message || 'Execution completed.',
-          status: res?.status === 'blocked' ? 'blocked' : res?.status === 'error' ? 'error' : 'success'
+          status: nextStatus
         }
       ]);
     } catch (err: any) {
@@ -103,6 +111,12 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
                     <span>BLOCKED</span>
                   </span>
                 )}
+                {item.status === 'pin_required' && (
+                  <span className="bg-amber-950/80 text-amber-300 text-[10px] px-1.5 py-0.2 rounded border border-amber-500/40 flex items-center space-x-1">
+                    <ShieldAlert className="w-3 h-3" />
+                    <span>PIN REQUIRED</span>
+                  </span>
+                )}
                 {item.status === 'success' && (
                   <CheckCircle className="w-3 h-3 text-emerald-400" />
                 )}
@@ -111,7 +125,7 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
                 className={`p-2 rounded text-[11px] whitespace-pre-wrap ${
                   item.status === 'blocked'
                     ? 'bg-red-950/30 text-red-300 border border-red-500/20'
-                    : item.status === 'error'
+                    : item.status === 'error' || item.status === 'pin_required'
                     ? 'bg-amber-950/30 text-amber-300 border border-amber-500/20'
                     : 'text-slate-300'
                 }`}

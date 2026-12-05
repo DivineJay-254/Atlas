@@ -2,43 +2,44 @@ export interface SafeJsonResult<T = any> {
   ok: boolean;
   status: number;
   data: T | null;
+  isNonJson?: boolean;
   error?: string;
 }
 
 /**
- * Safely fetches a JSON endpoint, verifying `res.ok` and `content-type: application/json`
- * before parsing so HTML fallback/error pages never trigger `Unexpected token '<'` SyntaxErrors.
+ * Safely fetches a JSON endpoint, verifying `content-type` includes `application/json`
+ * (or `+json`) before calling `response.json()` so HTML fallback/error pages or offline
+ * states never throw `Unexpected token '<'` SyntaxErrors or spam logs.
  */
 export async function safeFetchJson<T = any>(
   input: RequestInfo | URL,
   init?: RequestInit
 ): Promise<SafeJsonResult<T>> {
   try {
-    const res = await fetch(input, init);
-    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    const response = await fetch(input, init);
+    const contentType = response.headers.get('content-type')?.toLowerCase() || '';
     const isJson = contentType.includes('application/json') || contentType.includes('+json');
 
     if (!isJson) {
-      const preview = (await res.text().catch(() => '')).slice(0, 120);
+      await response.text().catch(() => '');
       return {
         ok: false,
-        status: res.status,
+        status: response.status,
         data: null,
-        error: `Expected JSON response from endpoint (HTTP ${res.status}, content-type: ${contentType || 'unknown'})${
-          preview ? `: ${preview.replace(/\s+/g, ' ').trim()}` : ''
-        }`,
+        isNonJson: true,
+        error: `Endpoint unavailable or returned non-JSON response (HTTP ${response.status})`,
       };
     }
 
-    const parsed = (await res.json()) as T;
-    if (!res.ok) {
+    const parsed = (await response.json()) as T;
+    if (!response.ok) {
       const errMsg =
         (parsed as any)?.error ||
         (parsed as any)?.message ||
-        `Request failed with status ${res.status}`;
+        `Request failed with status ${response.status}`;
       return {
         ok: false,
-        status: res.status,
+        status: response.status,
         data: parsed,
         error: errMsg,
       };
@@ -46,7 +47,7 @@ export async function safeFetchJson<T = any>(
 
     return {
       ok: true,
-      status: res.status,
+      status: response.status,
       data: parsed,
     };
   } catch (err: any) {
@@ -54,7 +55,7 @@ export async function safeFetchJson<T = any>(
       ok: false,
       status: 0,
       data: null,
-      error: err?.message || 'Network request failed',
+      error: err?.message || 'Service offline or unreachable',
     };
   }
 }

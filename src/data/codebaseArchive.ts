@@ -57,6 +57,14 @@ scipy>=1.12.0
 
 # HTTP & Weather Telemetry Resolvers
 requests>=2.32.3
+
+# Windows System Tray & Global Hotkey
+pystray>=0.19.5
+keyboard>=0.13.5
+
+# Semantic Windows Accessibility / UI Automation & Safe Recycle Bin Undo
+uiautomation>=2.0.20
+send2trash>=1.8.3
 `,
 
   'run_atlas.bat': `@echo off
@@ -89,6 +97,98 @@ if %ERRORLEVEL% NEQ 0 (
 )
 `,
 
+  'setup_windows.bat': `@echo off
+setlocal EnableDelayedExpansion
+title ATLAS - Windows One-Click Setup Wizard
+color 0B
+
+echo ============================================================================
+echo        ATLAS AUTONOMOUS WINDOWS DESKTOP CO-PILOT - SETUP WIZARD
+echo ============================================================================
+echo.
+
+cd /d "%~dp0"
+
+python --version >nul 2>&1
+if %ERRORLEVEL% NEQ 0 (
+    echo [ERROR] Python 3.10+ was not found in PATH.
+    echo Please install Python from https://www.python.org/downloads/ and check "Add Python to PATH".
+    pause
+    exit /b 1
+)
+
+if not exist "venv\\Scripts\\python.exe" (
+    echo [1/5] Creating Python virtual environment in venv\\ ...
+    python -m venv venv
+    if %ERRORLEVEL% NEQ 0 (
+        echo [ERROR] Failed to create virtual environment.
+        pause
+        exit /b 1
+    )
+) else (
+    echo [1/5] Existing virtual environment detected.
+)
+
+call venv\\Scripts\\activate.bat
+
+echo [2/5] Upgrading pip and installing requirements.txt ...
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+if %ERRORLEVEL% NEQ 0 (
+    echo [WARN] Some packages had installation warnings. Continuing setup...
+)
+
+echo [3/5] Installing Playwright Chromium browser runtime ...
+playwright install chromium
+
+echo [4/5] Checking .env configuration ...
+if not exist ".env" (
+    type nul > .env
+)
+
+findstr /B "GEMINI_API_KEY=" .env >nul 2>&1
+if %ERRORLEVEL% NEQ 0 (
+    set /p IN_GEMINI="Enter GEMINI_API_KEY (press Enter to skip for now): "
+    echo GEMINI_API_KEY=!IN_GEMINI!>> .env
+)
+findstr /B "ELEVENLABS_API_KEY=" .env >nul 2>&1
+if %ERRORLEVEL% NEQ 0 (
+    set /p IN_ELEVEN="Enter ELEVENLABS_API_KEY (optional, Enter to skip): "
+    echo ELEVENLABS_API_KEY=!IN_ELEVEN!>> .env
+)
+findstr /B "OPENWEATHER_API_KEY=" .env >nul 2>&1
+if %ERRORLEVEL% NEQ 0 (
+    set /p IN_WEATHER="Enter OPENWEATHER_API_KEY (optional, Enter to skip): "
+    echo OPENWEATHER_API_KEY=!IN_WEATHER!>> .env
+)
+findstr /B "ATLAS_SECURITY_PIN=" .env >nul 2>&1
+if %ERRORLEVEL% NEQ 0 (
+    set /p IN_PIN="Enter ATLAS_SECURITY_PIN for sensitive actions (optional, Enter to skip): "
+    echo ATLAS_SECURITY_PIN=!IN_PIN!>> .env
+)
+findstr /B "ATLAS_BRIDGE_PORT=" .env >nul 2>&1
+if %ERRORLEVEL% NEQ 0 echo ATLAS_BRIDGE_PORT=8765>> .env
+findstr /B "ATLAS_MODEL=" .env >nul 2>&1
+if %ERRORLEVEL% NEQ 0 echo ATLAS_MODEL=gemini-4-hydrogen>> .env
+
+echo.
+echo [5/5] Windows Startup Integration
+set /p ADD_STARTUP="Add Atlas Co-Pilot shortcut to Windows Startup folder? (Y/N): "
+if /I "%ADD_STARTUP%"=="Y" (
+    set "STARTUP_DIR=%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup"
+    powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('%STARTUP_DIR%\\Atlas Co-Pilot.lnk'); $s.TargetPath = '%~dp0run_atlas.bat'; $s.WorkingDirectory = '%~dp0'; $s.Description = 'Atlas Autonomous Windows Desktop Co-Pilot'; $s.Save()"
+    echo [OK] Startup shortcut installed at: !STARTUP_DIR!\\Atlas Co-Pilot.lnk
+) else (
+    echo [SKIP] Startup shortcut not created.
+)
+
+echo.
+echo ============================================================================
+echo   SETUP COMPLETE! Run run_atlas.bat or press Alt+Shift+A once launched.
+echo ============================================================================
+pause
+`,
+
   'config.py': `"""
 Atlas Desktop AI Co-Pilot - Configuration & Security Protocols
 ==============================================================
@@ -108,8 +208,16 @@ load_dotenv(BASE_DIR / ".env")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY", "").strip()
 ELEVENLABS_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID", "pNInz6obpgDQGcFmaJgB").strip()
-ATLAS_BRIDGE_PORT = int(os.getenv("ATLAS_BRIDGE_PORT", "8765"))
+ATLAS_BRIDGE_PORT = int(os.getenv("ATLAS_BRIDGE_PORT") or "8765")
 AGENT_BRIDGE_PORT = ATLAS_BRIDGE_PORT
+
+# Security PIN Lock (protects destructive terminal commands, outbound emails, file modifications)
+ATLAS_SECURITY_PIN = os.getenv("ATLAS_SECURITY_PIN", "").strip()
+SECURITY_LOCK_DEFAULT = os.getenv("ATLAS_SECURITY_LOCKED", "true" if ATLAS_SECURITY_PIN else "false").lower() in {"1", "true", "yes"}
+
+# Offline Resilience Fallback (Local Ollama)
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").strip()
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2").strip()
 
 OPENWEATHERMAP_API_KEY = (
     os.getenv("OPENWEATHERMAP_API_KEY")
@@ -121,7 +229,7 @@ OPENWEATHERMAP_API_KEY = (
 GMAIL_CREDENTIALS_PATH = BASE_DIR / os.getenv("GMAIL_CREDENTIALS_FILE", "credentials.json")
 GMAIL_TOKEN_PATH = BASE_DIR / os.getenv("GMAIL_TOKEN_FILE", "token.json")
 SMTP_HOST = os.getenv("SMTP_HOST", "smtp.gmail.com").strip()
-SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
+SMTP_PORT = int(os.getenv("SMTP_PORT") or "587")
 SMTP_USER = os.getenv("SMTP_USER", "").strip()
 SMTP_PASS = os.getenv("SMTP_PASS", "").strip()
 IMAP_HOST = os.getenv("IMAP_HOST", "imap.gmail.com").strip()
@@ -145,10 +253,10 @@ Persona & Demeanor:
 End-to-End Laptop Control Tools:
 - Browser & Media: browser_control, play_youtube_music, media_control
 - Email (with mandatory confirmation gate before sending): email_assistant
-- OS, Apps, Hardware & Files: os_control, run_protocol
+- OS, Apps, Hardware, Files & Safe Undo: os_control (uses send2trash for delete_file), run_protocol, undo_last_action
 - Predictive Intelligence & Self-Healing: predictive_engine, skill_synthesizer (AST-validated micro-tools in custom_skills/)
 - Telemetry & Vision: get_system_specs, list_processes, kill_process, scan_network_connections, take_screenshot
-- Automation & Memory: click_screen_coordinates, type_text, run_terminal_command, get_weather, get_geolocation, save_memory_note
+- Semantic UI Automation & Memory: click_screen_coordinates (supports semantic element_name via Windows UI Automation), type_text, run_terminal_command, get_weather, get_geolocation, save_memory_note
 """.strip()
 
 # 3. Voice Profile & Wake-Word Config
@@ -158,7 +266,11 @@ VOICE_PROFILE_CONFIG = {
     "default_honorific": "Sir",
     "min_pitch_hz": 75.0,
     "max_pitch_hz": 350.0,
-    "barge_in_rms_threshold": 900.0,
+    "barge_in_rms_threshold": 1100.0,
+    "min_speech_confidence": 0.62,
+    "min_utterance_duration_sec": 0.45,
+    "min_speech_rms": 220.0,
+    "oww_threshold": 0.65,
 }
 
 # 4. Proactive Watcher Thresholds
@@ -228,10 +340,14 @@ import os
 import re
 import ast
 import sys
+import hmac
 import json
 import time
 import base64
+import hashlib
 import shutil
+import socket
+import asyncio
 import ctypes
 import imaplib
 import smtplib
@@ -268,6 +384,16 @@ try:
     import pygetwindow as gw
 except ImportError:
     gw = None
+
+try:
+    import uiautomation as auto
+except ImportError:
+    auto = None
+
+try:
+    from send2trash import send2trash
+except ImportError:
+    send2trash = None
 
 try:
     import screen_brightness_control as sbc
@@ -314,10 +440,93 @@ except ImportError:
 
 
 # ------------------------------------------------------------------------------
-# Pending Email Safety Confirmation Gate
+# Pending Email Safety Gate, Action Rollback Stack & Security Lock State
 # ------------------------------------------------------------------------------
 _PENDING_EMAIL_DRAFTS: Dict[str, Dict[str, Any]] = {}
 _WS_CLIENTS: List[Any] = []
+_ACTION_ROLLBACK_STACK: List[Dict[str, Any]] = []
+_ROLLBACK_LOCK = threading.Lock()
+
+_SECURITY_LOCKED: bool = config.SECURITY_LOCK_DEFAULT
+_RUNTIME_PIN_SALT: str = ""
+_RUNTIME_PIN_HASH: str = ""
+_PENDING_PIN_ACTIONS: Dict[str, Dict[str, Any]] = {}
+_CONNECTIVITY_CACHE: Dict[str, Any] = {"online": True, "checked_at": 0.0}
+
+
+def _push_rollback(entry: Dict[str, Any]):
+    with _ROLLBACK_LOCK:
+        entry["timestamp"] = datetime.now().isoformat()
+        _ACTION_ROLLBACK_STACK.append(entry)
+        if len(_ACTION_ROLLBACK_STACK) > 50:
+            _ACTION_ROLLBACK_STACK.pop(0)
+
+
+def _hash_pin(pin: str, salt: str) -> str:
+    return hashlib.pbkdf2_hmac("sha256", pin.encode("utf-8"), salt.encode("utf-8"), 100_000).hex()
+
+
+def verify_security_pin(candidate: str) -> bool:
+    clean = (candidate or "").strip()
+    if not clean:
+        return False
+    if config.ATLAS_SECURITY_PIN:
+        return hmac.compare_digest(
+            hashlib.sha256(clean.encode("utf-8")).digest(),
+            hashlib.sha256(config.ATLAS_SECURITY_PIN.encode("utf-8")).digest(),
+        )
+    if _RUNTIME_PIN_HASH and _RUNTIME_PIN_SALT:
+        return hmac.compare_digest(_hash_pin(clean, _RUNTIME_PIN_SALT), _RUNTIME_PIN_HASH)
+    return False
+
+
+def is_pin_configured() -> bool:
+    return bool(config.ATLAS_SECURITY_PIN or _RUNTIME_PIN_HASH)
+
+
+def set_runtime_pin(new_pin: str) -> bool:
+    global _RUNTIME_PIN_SALT, _RUNTIME_PIN_HASH
+    clean = (new_pin or "").strip()
+    if len(clean) < 4:
+        return False
+    _RUNTIME_PIN_SALT = os.urandom(16).hex()
+    _RUNTIME_PIN_HASH = _hash_pin(clean, _RUNTIME_PIN_SALT)
+    return True
+
+
+def _is_destructive_terminal_cmd(cmd: str) -> bool:
+    return bool(
+        re.search(
+            r"\\b(del|erase|rm|rmdir|rd|move|mv|ren|rename|kill|taskkill|stop-process|remove-item|clear-content|reg|net|sc|diskpart|format|shutdown|restart-computer)\\b",
+            cmd or "",
+            re.IGNORECASE,
+        )
+    )
+
+
+def classify_sensitive_action(tool_name: str, args: Dict[str, Any]) -> Optional[str]:
+    if tool_name == "email_assistant" and str(args.get("action", "")).lower() in {"send", "confirm_send"}:
+        return "email"
+    if tool_name == "kill_process":
+        return "terminal"
+    if tool_name == "run_terminal_command" and _is_destructive_terminal_cmd(str(args.get("command", ""))):
+        return "terminal"
+    if tool_name == "os_control" and str(args.get("action", "")).lower() in {
+        "create_folder",
+        "move_file",
+        "delete_file",
+        "organize_downloads",
+        "lock_pc",
+        "sleep_pc",
+        "close_app",
+        "toggle_wifi",
+        "toggle_bluetooth",
+    }:
+        act = str(args.get("action", "")).lower()
+        return "files" if act in {"create_folder", "move_file", "delete_file", "organize_downloads"} else "system"
+    if tool_name == "skill_synthesizer" and str(args.get("action", "")).lower() in {"create_and_register", "synthesize", "delete_skill"}:
+        return "files"
+    return None
 
 
 # ------------------------------------------------------------------------------
@@ -610,12 +819,22 @@ def os_control(
             if not matches:
                 return {"status": "not_found", "message": f"No window matching '{tgt}'."}
             win = matches[0]
+            prev_state = {
+                "title": win.title,
+                "left": getattr(win, "left", 0),
+                "top": getattr(win, "top", 0),
+                "width": getattr(win, "width", 800),
+                "height": getattr(win, "height", 600),
+                "was_minimized": bool(getattr(win, "isMinimized", False)),
+            }
             if act == "focus_app":
                 if win.isMinimized:
                     win.restore()
                 win.activate()
+                _push_rollback({"type": "window_state", "windows": [prev_state]})
             elif act == "minimize_app":
                 win.minimize()
+                _push_rollback({"type": "window_state", "windows": [prev_state]})
             elif act == "close_app":
                 win.close()
             elif act in {"snap_left", "snap_right"} and pyautogui is not None:
@@ -624,6 +843,7 @@ def os_control(
                     win.restore()
                 win.moveTo(0 if act == "snap_left" else sw // 2, 0)
                 win.resizeTo(sw // 2, sh - 48)
+                _push_rollback({"type": "window_state", "windows": [prev_state]})
             return {"status": "success", "action": act, "window": win.title}
 
         if act == "set_brightness":
@@ -659,7 +879,10 @@ def os_control(
             p = _resolve_confined_user_path(dest_path or str(Path.home() / "Desktop" / tgt))
             if not p:
                 return {"status": "blocked", "error": "Path must remain inside Desktop, Documents, or Downloads."}
+            existed = p.exists()
             p.mkdir(parents=True, exist_ok=True)
+            if not existed:
+                _push_rollback({"type": "create_folder", "path": str(p)})
             return {"status": "success", "created": str(p)}
 
         if act == "move_file" and source_path and dest_path:
@@ -667,8 +890,22 @@ def os_control(
             dst = _resolve_confined_user_path(dest_path)
             if not src or not dst:
                 return {"status": "blocked", "error": "Paths must remain inside Desktop, Documents, or Downloads."}
-            shutil.move(str(src), str(dst))
-            return {"status": "success", "moved_to": str(dst)}
+            final_dst = dst / src.name if dst.is_dir() else dst
+            shutil.move(str(src), str(final_dst))
+            _push_rollback({"type": "move_file", "src": str(src), "dst": str(final_dst)})
+            return {"status": "success", "moved_to": str(final_dst)}
+
+        if act == "delete_file" and (source_path or tgt):
+            target_p = _resolve_confined_user_path(source_path or tgt)
+            if not target_p:
+                return {"status": "blocked", "error": "Path must remain inside Desktop, Documents, or Downloads."}
+            if not target_p.exists():
+                return {"status": "error", "message": f"Target does not exist: {target_p}"}
+            if send2trash is not None:
+                send2trash(str(target_p))
+                _push_rollback({"type": "delete_file", "path": str(target_p), "name": target_p.name})
+                return {"status": "success", "action": "delete_file", "trashed": str(target_p), "undoable": True}
+            return {"status": "error", "message": "send2trash is required for safe reversible deletion."}
 
         if act == "search_files":
             hits = []
@@ -682,7 +919,7 @@ def os_control(
 
         if act == "organize_downloads":
             downloads = Path.home() / "Downloads"
-            moved = 0
+            moves = []
             categories = {
                 "Images": {".png", ".jpg", ".jpeg", ".webp", ".gif"},
                 "Documents": {".pdf", ".docx", ".txt", ".xlsx", ".csv"},
@@ -697,15 +934,89 @@ def os_control(
                             if ext in exts:
                                 dest_dir = downloads / folder
                                 dest_dir.mkdir(exist_ok=True)
-                                shutil.move(str(item), str(dest_dir / item.name))
-                                moved += 1
+                                dest_file = dest_dir / item.name
+                                shutil.move(str(item), str(dest_file))
+                                moves.append((str(item), str(dest_file)))
                                 break
-            return {"status": "success", "organized_files": moved}
+            if moves:
+                _push_rollback({"type": "organize_downloads", "moves": moves})
+            return {"status": "success", "organized_files": len(moves), "undoable": len(moves) > 0}
 
     except Exception as e:
         return {"status": "error", "action": act, "error": str(e)}
 
     return {"status": "error", "message": f"Unsupported os_control action: {act}"}
+
+
+def undo_last_action() -> Dict[str, Any]:
+    """Reverts the most recent file move, safe Recycle Bin deletion, folder creation, or window state change."""
+    with _ROLLBACK_LOCK:
+        if not _ACTION_ROLLBACK_STACK:
+            return {"status": "empty", "message": "No reversible actions remain in the rollback stack."}
+        entry = _ACTION_ROLLBACK_STACK.pop()
+
+    etype = entry.get("type")
+    try:
+        if etype == "move_file":
+            src, dst = Path(entry["src"]), Path(entry["dst"])
+            if dst.exists():
+                src.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(dst), str(src))
+                return {"status": "success", "undone": "move_file", "restored_to": str(src)}
+            return {"status": "error", "message": f"File no longer at {dst}."}
+
+        if etype == "organize_downloads":
+            restored = 0
+            for orig, moved in reversed(entry.get("moves", [])):
+                if Path(moved).exists():
+                    shutil.move(moved, orig)
+                    restored += 1
+            return {"status": "success", "undone": "organize_downloads", "restored_files": restored}
+
+        if etype == "create_folder":
+            folder = Path(entry["path"])
+            if folder.exists() and send2trash is not None:
+                send2trash(str(folder))
+                return {"status": "success", "undone": "create_folder", "trashed": str(folder)}
+            return {"status": "error", "message": "Cannot revert folder creation."}
+
+        if etype == "delete_file":
+            target_path = Path(entry["path"])
+            if sys.platform == "win32":
+                ps_script = (
+                    "$sh = New-Object -ComObject Shell.Application; "
+                    "$rb = $sh.NameSpace(10); "
+                    f"$item = $rb.Items() | Where-Object {{ $_.Name -eq '{target_path.name}' -or $_.Path -like '*{target_path.name}*' }} | Select-Object -First 1; "
+                    "if ($item) { $item.InvokeVerb('Undo') }"
+                )
+                subprocess.run(["powershell.exe", "-NoProfile", "-Command", ps_script], check=False)
+                if target_path.exists():
+                    return {"status": "success", "undone": "delete_file", "restored": str(target_path)}
+            return {
+                "status": "success",
+                "undone": "delete_file",
+                "message": f"'{target_path.name}' was moved safely to the Recycle Bin. Restore from Recycle Bin if needed.",
+            }
+
+        if etype == "window_state" and gw is not None:
+            restored_wins = []
+            for winfo in entry.get("windows", []):
+                matches = gw.getWindowsWithTitle(winfo["title"])
+                if matches:
+                    w = matches[0]
+                    if winfo.get("was_minimized"):
+                        w.minimize()
+                    else:
+                        if getattr(w, "isMinimized", False):
+                            w.restore()
+                        w.moveTo(winfo["left"], winfo["top"])
+                        w.resizeTo(winfo["width"], winfo["height"])
+                    restored_wins.append(winfo["title"])
+            return {"status": "success", "undone": "window_state", "windows": restored_wins}
+    except Exception as exc:
+        return {"status": "error", "message": f"Rollback failed: {exc}"}
+
+    return {"status": "error", "message": f"Unsupported rollback entry: {etype}"}
 
 
 # ------------------------------------------------------------------------------
@@ -769,21 +1080,126 @@ def take_screenshot(reason: str = "Visual inspection", include_base64: bool = Fa
         return {"status": "error", "message": str(e)}
 
 
-def click_screen_coordinates(x: int, y: int, clicks: int = 1, button: str = "left") -> Dict[str, Any]:
+def _find_uia_control(element_name: str, control_type: Optional[str] = None):
+    """Searches Windows Accessibility / UI Automation tree by semantic element name."""
+    if auto is None or not element_name:
+        return None
+    needle = element_name.strip().lower()
+    roots = []
+    try:
+        fg = auto.GetForegroundWindow()
+        if fg:
+            roots.append(fg)
+    except Exception:
+        pass
+    try:
+        roots.append(auto.GetRootControl())
+    except Exception:
+        pass
+
+    for root in roots:
+        try:
+            queue_nodes = [(root, 0)]
+            partial_match = None
+            while queue_nodes:
+                node, depth = queue_nodes.pop(0)
+                if depth > 6:
+                    continue
+                name_val = (getattr(node, "Name", "") or "").strip()
+                ctype = (getattr(node, "ControlTypeName", "") or "").lower()
+                if name_val:
+                    low = name_val.lower()
+                    type_ok = not control_type or control_type.lower() in ctype
+                    if low == needle and type_ok:
+                        return node
+                    if needle in low and type_ok and partial_match is None:
+                        partial_match = node
+                for child in node.GetChildren():
+                    queue_nodes.append((child, depth + 1))
+            if partial_match is not None:
+                return partial_match
+        except Exception:
+            continue
+    return None
+
+
+def click_screen_coordinates(
+    x: Optional[int] = None,
+    y: Optional[int] = None,
+    clicks: int = 1,
+    button: str = "left",
+    element_name: Optional[str] = None,
+    control_type: Optional[str] = None,
+) -> Dict[str, Any]:
+    # 1. Semantic Windows UI Automation first (resilient to window resize/move)
+    if element_name and auto is not None:
+        ctrl = _find_uia_control(element_name, control_type)
+        if ctrl is not None:
+            try:
+                rect = ctrl.BoundingRectangle
+                cx = int((rect.left + rect.right) / 2)
+                cy = int((rect.top + rect.bottom) / 2)
+                if clicks == 1 and button == "left":
+                    try:
+                        inv = ctrl.GetInvokePattern()
+                        if inv:
+                            inv.Invoke()
+                            return {
+                                "status": "success",
+                                "method": "uiautomation_invoke",
+                                "element_name": ctrl.Name,
+                                "coordinates": {"x": cx, "y": cy},
+                            }
+                    except Exception:
+                        pass
+                if pyautogui is not None and cx > 0 and cy > 0:
+                    pyautogui.moveTo(cx, cy, duration=config.MOUSE_MOVE_DURATION)
+                    pyautogui.click(x=cx, y=cy, clicks=clicks, button=button)
+                else:
+                    ctrl.Click()
+                return {
+                    "status": "success",
+                    "method": "uiautomation_bounds",
+                    "element_name": ctrl.Name,
+                    "coordinates": {"x": cx, "y": cy},
+                    "clicks": clicks,
+                }
+            except Exception:
+                pass
+
+    # 2. Coordinate fallback
+    if x is None or y is None:
+        return {"status": "not_found", "message": f"UI element '{element_name}' not found and no coordinates provided."}
     if pyautogui is None:
         return {"status": "error", "message": "PyAutoGUI not installed."}
     pyautogui.moveTo(x, y, duration=config.MOUSE_MOVE_DURATION)
     pyautogui.click(x=x, y=y, clicks=clicks, button=button)
-    return {"status": "success", "coordinates": {"x": x, "y": y}, "clicks": clicks}
+    return {"status": "success", "method": "coordinates", "coordinates": {"x": x, "y": y}, "clicks": clicks}
 
 
-def type_text(text: str, press_enter: bool = False) -> Dict[str, Any]:
+def type_text(text: str, press_enter: bool = False, element_name: Optional[str] = None) -> Dict[str, Any]:
+    if element_name and auto is not None:
+        ctrl = _find_uia_control(element_name, "Edit") or _find_uia_control(element_name)
+        if ctrl is not None:
+            try:
+                ctrl.SetFocus()
+                if not press_enter:
+                    vp = ctrl.GetValuePattern()
+                    if vp:
+                        vp.SetValue(text)
+                        return {"status": "success", "method": "uiautomation_value", "element_name": ctrl.Name, "typed_chars": len(text)}
+                rect = ctrl.BoundingRectangle
+                if pyautogui is not None and rect.right > rect.left:
+                    pyautogui.click(int((rect.left + rect.right) / 2), int((rect.top + rect.bottom) / 2))
+            except Exception:
+                pass
+
     if pyautogui is None:
         return {"status": "error", "message": "PyAutoGUI not installed."}
     pyautogui.write(text, interval=0.015)
     if press_enter:
         pyautogui.press("enter")
-    return {"status": "success", "typed_chars": len(text)}
+    return {"status": "success", "method": "keyboard", "typed_chars": len(text)}
 
 
 def get_active_windows() -> Dict[str, Any]:
@@ -1179,12 +1595,147 @@ def _log_recovery_diagnostic(summary: str):
         pass
 
 
+def is_internet_available(timeout: float = 1.5) -> bool:
+    """Fast connectivity probe with 10-second cache for offline resilience routing."""
+    now = time.time()
+    if now - _CONNECTIVITY_CACHE["checked_at"] < 10.0:
+        return bool(_CONNECTIVITY_CACHE["online"])
+    online = False
+    for host in ("1.1.1.1", "8.8.8.8"):
+        try:
+            with socket.create_connection((host, 53), timeout=timeout):
+                online = True
+                break
+        except OSError:
+            continue
+    _CONNECTIVITY_CACHE["online"] = online
+    _CONNECTIVITY_CACHE["checked_at"] = now
+    return online
+
+
+def offline_fallback_handler(user_text: str) -> Dict[str, Any]:
+    """Rule-based + local Ollama fallback when cloud connectivity is offline."""
+    text = (user_text or "").strip()
+    low = text.lower()
+
+    if any(k in low for k in ("undo last", "undo action", "rollback")):
+        res = undo_last_action()
+        return {"status": "success", "mode": "offline_rule", "reply": res.get("message") or f"Action reverted: {res.get('undone', 'completed')}."}
+
+    if any(k in low for k in ("cpu", "ram", "memory", "battery", "disk", "telemetry", "system specs", "health")):
+        specs = get_system_specs()
+        return {
+            "status": "success",
+            "mode": "offline_rule",
+            "reply": (
+                f"Offline telemetry: CPU at {specs['cpu']['usage_percent']}%, "
+                f"RAM at {specs['memory']['usage_percent']}% ({specs['memory']['used_gb']}/{specs['memory']['total_gb']} GB), "
+                f"Disk {specs['disk']['free_gb']} GB free."
+            ),
+        }
+
+    if "organize downloads" in low:
+        res = os_control("organize_downloads")
+        return {"status": "success", "mode": "offline_rule", "reply": f"Organized {res.get('organized_files', 0)} file(s) in Downloads offline."}
+
+    m_search = re.search(r"(?:search|find)\\s+(?:files?\\s+)?(?:for\\s+)?(.+)", low)
+    if m_search:
+        q = m_search.group(1).strip()
+        res = os_control("search_files", target=q)
+        matches = res.get("matches", [])
+        return {
+            "status": "success",
+            "mode": "offline_rule",
+            "reply": f"Found {len(matches)} local file(s) matching '{q}': {', '.join(matches[:4]) or 'none'}.",
+        }
+
+    if any(k in low for k in ("play", "pause", "next track", "previous track", "mute", "volume up", "volume down")):
+        act = "play_pause"
+        if "next" in low:
+            act = "next"
+        elif "previous" in low:
+            act = "previous"
+        elif "mute" in low:
+            act = "mute"
+        elif "volume up" in low:
+            act = "volume_up"
+        elif "volume down" in low:
+            act = "volume_down"
+        media_control(act)
+        return {"status": "success", "mode": "offline_rule", "reply": f"Executed offline media command: {act}."}
+
+    m_vol = re.search(r"volume\\s+(?:to\\s+)?(\\d{1,3})", low)
+    if m_vol:
+        lvl = max(0, min(100, int(m_vol.group(1))))
+        res = os_control("set_volume", value=lvl)
+        return {"status": "success", "mode": "offline_rule", "reply": f"System volume adjusted to {lvl}%."}
+
+    m_bri = re.search(r"brightness\\s+(?:to\\s+)?(\\d{1,3})", low)
+    if m_bri:
+        lvl = max(0, min(100, int(m_bri.group(1))))
+        os_control("set_brightness", value=lvl)
+        return {"status": "success", "mode": "offline_rule", "reply": f"Display brightness adjusted to {lvl}%."}
+
+    if "lock pc" in low or "lock computer" in low or "lock workstation" in low:
+        res = execute_with_self_healing("os_control", {"action": "lock_pc"})
+        if res.get("status") == "pin_required":
+            return {"status": "pin_required", "mode": "offline_rule", "reply": res.get("message")}
+        return {"status": "success", "mode": "offline_rule", "reply": "Workstation locked."}
+
+    m_open = re.search(r"(?:open|launch|start)\\s+([a-z0-9_. -]+)", low)
+    if m_open:
+        app_name = m_open.group(1).strip()
+        os_control("launch_app", target=app_name)
+        return {"status": "success", "mode": "offline_rule", "reply": f"Launched {app_name} locally."}
+
+    # Local Ollama fallback if running
+    try:
+        r = requests.post(
+            f"{config.OLLAMA_BASE_URL.rstrip('/')}/api/generate",
+            json={"model": config.OLLAMA_MODEL, "prompt": f"You are Atlas, concise Windows AI co-pilot. Answer briefly: {text}", "stream": False},
+            timeout=12,
+        )
+        if r.ok:
+            ans = (r.json().get("response") or "").strip()
+            if ans:
+                return {"status": "success", "mode": "ollama_local", "reply": ans}
+    except Exception:
+        pass
+
+    return {
+        "status": "offline",
+        "mode": "offline_rule",
+        "reply": "Cloud connectivity is offline. Basic local OS controls (open apps, media keys, brightness/volume, file search, telemetry, undo) remain active.",
+    }
+
+
 def execute_with_self_healing(tool_name: str, args: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Executes a built-in or synthesized tool with automatic diagnostic capture & fallback recovery."""
+    """Executes a built-in or synthesized tool with PIN security lock enforcement & fallback recovery."""
     safe_args = dict(args or {})
+    supplied_pin = str(safe_args.pop("security_pin", "") or "").strip()
+
     fn = TOOL_MAP.get(tool_name)
     if not fn:
         return {"status": "error", "message": f"Unknown tool: {tool_name}"}
+
+    # Security Lock Gate for destructive terminal commands, outbound emails, and file modifications
+    category = classify_sensitive_action(tool_name, safe_args)
+    if _SECURITY_LOCKED and category is not None:
+        if not supplied_pin or not verify_security_pin(supplied_pin):
+            action_id = f"pin-{int(time.time() * 1000)}"
+            _PENDING_PIN_ACTIONS[action_id] = {
+                "id": action_id,
+                "toolName": tool_name,
+                "args": safe_args,
+                "category": category,
+                "createdAt": datetime.now().isoformat(),
+            }
+            return {
+                "status": "pin_required",
+                "pendingActionId": action_id,
+                "category": category,
+                "message": f"Security Lock is active ({category}). Speak or enter ATLAS_SECURITY_PIN to authorize {tool_name}.",
+            }
 
     try:
         primary = fn(**safe_args)
@@ -1225,6 +1776,7 @@ ATLAS_TOOLS_LIST = [
     media_control,
     email_assistant,
     os_control,
+    undo_last_action,
     run_protocol,
     predictive_engine,
     skill_synthesizer,
@@ -1264,6 +1816,13 @@ def create_bridge_app():
         toolName: str
         args: Dict[str, Any] = {}
 
+    class PinPayload(BaseModel):
+        pin: str = ""
+        pendingActionId: Optional[str] = None
+
+    class QueryPayload(BaseModel):
+        text: str
+
     @bridge.get("/health")
     def health():
         win_res = get_active_windows()
@@ -1273,11 +1832,58 @@ def create_bridge_app():
             "capabilities": list(TOOL_MAP.keys()),
             "custom_skills": list(_CUSTOM_SKILLS_REGISTRY.keys()),
             "open_windows": win_res.get("windows", [])[:10],
+            "securityLocked": _SECURITY_LOCKED,
+            "pinConfigured": is_pin_configured(),
+            "rollbackCount": len(_ACTION_ROLLBACK_STACK),
         }
 
     @bridge.post("/execute")
     def execute(payload: ExecutePayload):
         return execute_with_self_healing(payload.toolName, payload.args)
+
+    @bridge.post("/undo")
+    def bridge_undo():
+        return undo_last_action()
+
+    @bridge.post("/offline/query")
+    def bridge_offline(payload: QueryPayload):
+        return offline_fallback_handler(payload.text)
+
+    @bridge.get("/security/status")
+    def security_status():
+        return {
+            "locked": _SECURITY_LOCKED,
+            "pinConfigured": is_pin_configured(),
+            "pendingCount": len(_PENDING_PIN_ACTIONS),
+        }
+
+    @bridge.post("/security/lock")
+    def security_lock(payload: PinPayload):
+        global _SECURITY_LOCKED
+        if not is_pin_configured():
+            if not set_runtime_pin(payload.pin):
+                return {"status": "error", "message": "Set a PIN (min 4 chars) to enable Security Lock."}
+        _SECURITY_LOCKED = True
+        return {"status": "success", "locked": True}
+
+    @bridge.post("/security/unlock")
+    def security_unlock(payload: PinPayload):
+        global _SECURITY_LOCKED
+        if not verify_security_pin(payload.pin):
+            return {"status": "error", "message": "Invalid security PIN."}
+        _SECURITY_LOCKED = False
+        return {"status": "success", "locked": False}
+
+    @bridge.post("/security/verify")
+    def security_verify(payload: PinPayload):
+        if not verify_security_pin(payload.pin):
+            return {"status": "error", "message": "Invalid security PIN."}
+        action_id = payload.pendingActionId or next(iter(_PENDING_PIN_ACTIONS.keys()), None)
+        if not action_id or action_id not in _PENDING_PIN_ACTIONS:
+            return {"status": "success", "verified": True, "message": "PIN verified."}
+        pending = _PENDING_PIN_ACTIONS.pop(action_id)
+        res = execute_with_self_healing(pending["toolName"], {**pending["args"], "security_pin": payload.pin})
+        return {"status": "success", "verified": True, "result": res}
 
     @bridge.get("/predictive/intent")
     def bridge_predictive():
@@ -1331,14 +1937,16 @@ if __name__ == "__main__":
 Atlas Wake-Word & Full-Duplex Microphone Daemon
 ================================================
 Continuous hands-free voice listener supporting:
-- OpenWakeWord ("hey atlas" / "atlas") with SpeechRecognition fallback
+- OpenWakeWord ("hey atlas" / "atlas") with SpeechRecognition + offline Sphinx fallback
 - Real-time acoustic barge-in interruption (stops active TTS on speech onset)
+- Pause/Resume toggle & global hotkey instant-listen trigger
 - Pitch-based Sir / Madam honorific classification
 """
 
+import re
 import threading
 import time
-from typing import Callable
+from typing import Callable, Optional, Tuple
 
 import numpy as np
 import speech_recognition as sr
@@ -1362,10 +1970,13 @@ class WakeWordDaemon:
         self.is_speaking_fn = is_speaking_fn
 
         self.always_on = True
+        self.paused = False
+        self._force_listen_until = 0.0
         self.current_honorific = config.VOICE_PROFILE_CONFIG["default_honorific"]
         self._stop_event = threading.Event()
         self._recognizer = sr.Recognizer()
         self._recognizer.dynamic_energy_threshold = True
+        self._recognizer.pause_threshold = 0.6
         self._oww_model = None
 
         if OpenWakeWordModel is not None:
@@ -1373,6 +1984,45 @@ class WakeWordDaemon:
                 self._oww_model = OpenWakeWordModel()
             except Exception:
                 self._oww_model = None
+
+    def pause(self):
+        self.paused = True
+
+    def resume(self):
+        self.paused = False
+
+    def toggle_pause(self) -> bool:
+        self.paused = not self.paused
+        return self.paused
+
+    def trigger_listen_now(self, duration_sec: float = 12.0):
+        """Called by global hotkey (Alt+Shift+A) to summon immediate voice listening."""
+        self.paused = False
+        self._force_listen_until = time.time() + duration_sec
+        if self.is_speaking_fn():
+            self.on_barge_in()
+
+    def _compute_rms(self, raw_pcm: bytes) -> float:
+        if len(raw_pcm) < 64:
+            return 0.0
+        audio = np.frombuffer(raw_pcm, dtype=np.int16).astype(np.float32)
+        audio -= np.mean(audio)
+        return float(np.sqrt(np.mean(audio ** 2)))
+
+    def _recognize_with_confidence(self, audio: sr.AudioData) -> Tuple[str, Optional[float]]:
+        try:
+            raw_res = self._recognizer.recognize_google(audio, show_all=True)
+            if isinstance(raw_res, dict) and raw_res.get("alternative"):
+                top = raw_res["alternative"][0]
+                text = str(top.get("transcript") or "").strip()
+                conf = top.get("confidence")
+                return text, float(conf) if conf is not None else None
+            return "", None
+        except sr.RequestError:
+            try:
+                return self._recognizer.recognize_sphinx(audio).strip(), None
+            except Exception:
+                return "", None
 
     def _estimate_honorific(self, raw_pcm: bytes, sample_rate: int = 16000) -> str:
         if len(raw_pcm) < 2048:
@@ -1413,40 +2063,74 @@ class WakeWordDaemon:
             print(f"[WakeWordDaemon] Microphone unavailable: {e}")
             return
 
+        min_conf = float(config.VOICE_PROFILE_CONFIG.get("min_speech_confidence", 0.62))
+        min_dur = float(config.VOICE_PROFILE_CONFIG.get("min_utterance_duration_sec", 0.45))
+        min_rms = float(config.VOICE_PROFILE_CONFIG.get("min_speech_rms", 220.0))
+        oww_thresh = float(config.VOICE_PROFILE_CONFIG.get("oww_threshold", 0.65))
+        wake_word = re.escape(config.VOICE_PROFILE_CONFIG["wake_word"])
+        wake_regex = re.compile(rf"\\b(?:hey\\s+|ok(?:ay)?\\s+)?{wake_word}\\b[,:\\s]*", re.IGNORECASE)
+        shut_up_regex = re.compile(
+            r"\\b(?:(?:hey\\s+)?atlas[\\s,]+)?(?:shut\\s+up|be\\s+quiet|quiet\\s+down|stop\\s+talking|stop\\s+listening|mute\\s+(?:the\\s+)?mic|mic\\s+off|go\\s+to\\s+sleep|silence)\\b",
+            re.IGNORECASE,
+        )
+        filler_regex = re.compile(r"^(?:uh+|um+|ah+|eh+|hm+|mm+|oh+|yeah|yes|no|ok|okay|huh|hmm)$", re.IGNORECASE)
+
         with mic as source:
             self._recognizer.adjust_for_ambient_noise(source, duration=0.8)
             awake_until = 0.0
 
             while not self._stop_event.is_set():
+                if self.paused and time.time() > self._force_listen_until:
+                    time.sleep(0.25)
+                    continue
                 try:
                     audio = self._recognizer.listen(source, timeout=1.5, phrase_time_limit=8)
                     pcm = audio.get_raw_data(convert_rate=16000, convert_width=2)
+                    duration_sec = len(pcm) / (2.0 * 16000.0)
+                    rms = self._compute_rms(pcm)
+
+                    # Ignore short pops or low-energy ambient background noise
+                    if duration_sec < min_dur or rms < min_rms:
+                        continue
+
                     honorific = self._estimate_honorific(pcm, 16000)
 
                     oww_triggered = False
                     if self._oww_model is not None:
                         samples = np.frombuffer(pcm, dtype=np.int16)
                         preds = self._oww_model.predict(samples)
-                        if any(score > 0.5 for score in preds.values()):
+                        if any(score >= oww_thresh for score in preds.values()):
                             oww_triggered = True
 
-                    transcript = self._recognizer.recognize_google(audio).strip()
+                    transcript, confidence = self._recognize_with_confidence(audio)
                     if not transcript:
                         continue
-
-                    lower = transcript.lower()
-                    wake_word = config.VOICE_PROFILE_CONFIG["wake_word"]
-
-                    if not self.always_on or wake_word in lower or oww_triggered or time.time() < awake_until:
+                    if shut_up_regex.search(transcript):
                         if self.is_speaking_fn():
                             self.on_barge_in()
+                        awake_until = 0.0
+                        self._force_listen_until = 0.0
+                        self.pause()
+                        continue
+                    if confidence is not None and confidence < min_conf:
+                        continue
 
-                        cleaned = lower.replace(f"hey {wake_word}", "").replace(wake_word, "").strip()
-                        if cleaned:
+                    hotkey_awake = time.time() < self._force_listen_until
+                    wake_confirmed = bool(wake_regex.search(transcript)) or oww_triggered
+
+                    if not self.always_on or wake_confirmed or hotkey_awake or time.time() < awake_until:
+                        cleaned = wake_regex.sub("", transcript).strip()
+                        alnum_cleaned = re.sub(r"[^\\w\\s]", "", cleaned).strip()
+                        if alnum_cleaned and len(alnum_cleaned) >= 4 and not filler_regex.match(alnum_cleaned):
+                            if self.is_speaking_fn():
+                                self.on_barge_in()
                             awake_until = 0.0
+                            self._force_listen_until = 0.0
                             self.on_directive(transcript, honorific)
-                        else:
-                            awake_until = time.time() + 12.0
+                        elif wake_confirmed and not alnum_cleaned:
+                            if self.is_speaking_fn():
+                                self.on_barge_in()
+                            awake_until = time.time() + 10.0
                 except (sr.WaitTimeoutError, sr.UnknownValueError):
                     continue
                 except Exception:
@@ -1459,12 +2143,12 @@ Atlas Desktop AI Co-Pilot - Autonomous Core Orchestrator
 Features:
 - Persistent SQLite + JSON Long-Term Memory (atlas_memory.db & atlas_memory.json)
 - Native Google GenAI Multi-Step Function Calling + Multimodal Vision Analysis
-- Full End-to-End Laptop Control (Browser, Media, Gmail/SMTP, OS Apps, Protocols)
-- Interruptible ElevenLabs + Windows SAPI5 Voice Engine (supports Barge-In)
-- Proactive Background Telemetry & Downloads Watcher
+- Offline Resilience Fallback (rule-based OS control + local Ollama + pyttsx3 SAPI5 TTS)
+- Security PIN Lock + Semantic UI Automation + Safe Recycle Bin Undo
 """
 
 import os
+import re
 import json
 import base64
 import queue
@@ -1647,8 +2331,30 @@ class AtlasAssistant:
         title = honorific or self.honorific
         self.memory.log_message("user", user_text, title)
 
+        # Voice/Text Security PIN authorization shortcut ("PIN 1234" / "authorize pin 1234")
+        pin_match = re.match(r"^(?:authorize\\s+)?pin\\s+([^\\s]+)$", user_text.strip(), re.IGNORECASE)
+        if pin_match:
+            candidate = pin_match.group(1).strip()
+            if agent.verify_security_pin(candidate):
+                if agent._PENDING_PIN_ACTIONS:
+                    aid = next(iter(agent._PENDING_PIN_ACTIONS.keys()))
+                    pending = agent._PENDING_PIN_ACTIONS.pop(aid)
+                    res = agent.execute_with_self_healing(pending["toolName"], {**pending["args"], "security_pin": candidate})
+                    return f"PIN verified, {title}. Executed {pending['toolName']}: {res.get('message') or res.get('status')}."
+                agent._SECURITY_LOCKED = False
+                return f"Security PIN verified and lock disengaged, {title}."
+            return f"Invalid security PIN, {title}."
+
+        # Offline resilience routing when internet is down
+        if not agent.is_internet_available():
+            off_res = agent.offline_fallback_handler(user_text)
+            reply = off_res.get("reply") or f"Offline mode active, {title}."
+            self.memory.log_message("assistant", reply, title)
+            return reply
+
         if not self.client or types is None:
-            return f"GEMINI_API_KEY is not configured, {title}."
+            off_res = agent.offline_fallback_handler(user_text)
+            return off_res.get("reply") or f"GEMINI_API_KEY is not configured, {title}."
 
         sys_prompt = (
             f"{config.SYSTEM_INSTRUCTION}\\n\\n"
@@ -1705,7 +2411,9 @@ class AtlasAssistant:
             except Exception as err:
                 console.print(f"[yellow]Model {model_name} warning: {err}[/yellow]")
 
-        return f"Unable to complete directive due to upstream API error, {title}."
+        # Network/API failover to offline local handler
+        off_res = agent.offline_fallback_handler(user_text)
+        return off_res.get("reply") or f"Unable to complete directive due to upstream API error, {title}."
 
 
 def main():
@@ -1753,18 +2461,42 @@ if __name__ == "__main__":
 `,
 
   'launch_atlas.py': `"""
-Atlas Standalone Desktop Launcher (PyWebView + FastAPI Bridge on :8765)
-=======================================================================
-Starts the FastAPI/WebSocket desktop bridge on http://localhost:8765,
-spawns WakeWordDaemon + ProactiveWatcher, and opens the Atlas HUD inside
-a standalone PyWebView desktop window.
+Atlas Standalone Desktop Launcher (PyWebView + System Tray + Global Hotkey Alt+Shift+A)
+=======================================================================================
+Features:
+- Windows System Tray icon (pystray) with "Show HUD", "Toggle Ambient Orb", "Pause Wake Word", "Quit Atlas"
+- Closing the HUD window hides silently to the system tray instead of killing the agent
+- Global system-wide hotkey Alt+Shift+A (keyboard) summons HUD and triggers voice listening
+- FastAPI/WebSocket desktop bridge (:8765), WakeWordDaemon, and ProactiveWatcher
 """
 
+import threading
 import webview
+from PIL import Image, ImageDraw
 import config
 import atlas_desktop_agent as agent
 from atlas_core import AtlasAssistant
 from wake_word_daemon import WakeWordDaemon
+
+try:
+    import pystray
+except ImportError:
+    pystray = None
+
+try:
+    import keyboard
+except ImportError:
+    keyboard = None
+
+
+def _build_tray_icon_image() -> Image.Image:
+    """Generates a crisp cyan Arc-Reactor system tray icon in memory."""
+    img = Image.new("RGBA", (64, 64), (5, 7, 20, 255))
+    draw = ImageDraw.Draw(img)
+    draw.ellipse((4, 4, 60, 60), outline=(6, 182, 212, 255), width=4)
+    draw.ellipse((14, 14, 50, 50), outline=(103, 232, 249, 255), width=3)
+    draw.ellipse((24, 24, 40, 40), fill=(34, 211, 238, 255))
+    return img
 
 
 def main():
@@ -1778,21 +2510,24 @@ def main():
     )
     daemon.start()
 
-    # Point PyWebView at your local Command Center (http://localhost:3000) if running,
-    # or serve a built-in standalone HUD pointing at the :8765 FastAPI bridge.
+    state = {"quitting": False, "ambient": False, "tray_icon": None}
+
     hud_html = f"""<!doctype html>
 <html>
 <head>
 <meta charset="utf-8" />
 <title>Atlas Desktop Co-Pilot</title>
 <style>
-  body {{ margin:0; background:#050714; color:#e2e8f0; font-family:Segoe UI, sans-serif; padding:24px; }}
-  h1 {{ color:#67e8f9; letter-spacing:2px; font-size:20px; margin-bottom:6px; }}
+  body {{ margin:0; background:#050714; color:#e2e8f0; font-family:Segoe UI, sans-serif; padding:22px; }}
+  body.ambient {{ padding:14px; }}
+  body.ambient .full-only {{ display:none; }}
+  h1 {{ color:#67e8f9; letter-spacing:2px; font-size:19px; margin:0 0 6px 0; }}
   .sub {{ color:#94a3b8; font-size:12px; margin-bottom:14px; font-family:Consolas, monospace; }}
-  .card {{ background:#0b1128; border:1px solid rgba(6,182,212,.3); border-radius:12px; padding:16px; margin-bottom:14px; }}
+  .card {{ background:#0b1128; border:1px solid rgba(6,182,212,.3); border-radius:12px; padding:14px; margin-bottom:12px; }}
   .row {{ display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px; }}
   .pill {{ background:#0f172a; border:1px solid rgba(6,182,212,.35); color:#67e8f9; padding:6px 12px; border-radius:8px; cursor:pointer; font-size:12px; }}
-  #log {{ height:330px; overflow:auto; font-size:14px; line-height:1.5; }}
+  .pill.warn {{ border-color:rgba(245,158,11,.5); color:#fcd34d; }}
+  #log {{ height:310px; overflow:auto; font-size:13px; line-height:1.5; }}
   form {{ display:flex; gap:8px; }}
   input {{ flex:1; padding:10px 12px; border-radius:8px; border:1px solid #0891b2; background:#020617; color:#f8fafc; }}
   button.send {{ padding:10px 18px; border-radius:8px; border:0; background:#06b6d4; color:#020617; font-weight:700; cursor:pointer; }}
@@ -1800,27 +2535,48 @@ def main():
 </head>
 <body>
   <h1>◈ ATLAS AUTONOMOUS DESKTOP CO-PILOT</h1>
-  <div class="sub">Local FastAPI + WebSocket Bridge Online: http://localhost:{config.ATLAS_BRIDGE_PORT}</div>
+  <div class="sub">Bridge :8765 · Global Hotkey: Alt+Shift+A · <span id="lockBadge">Security Check...</span></div>
   <div class="card" id="telemetry">Loading live workstation telemetry...</div>
-  <div class="row">
+  <div class="row full-only">
     <button class="pill" onclick="runProto('work_protocol')">Work Protocol</button>
     <button class="pill" onclick="runProto('standby_protocol')">Standby Protocol</button>
     <button class="pill" onclick="execTool('os_control', {{action:'organize_downloads'}})">Organize Downloads</button>
-    <button class="pill" onclick="execTool('play_youtube_music', {{query:'lofi coding beats'}})">Play Focus Music</button>
+    <button class="pill" onclick="execTool('undo_last_action', {{}})">Undo Last Action</button>
+    <button class="pill warn" onclick="toggleSecurityLock()">Toggle PIN Lock</button>
   </div>
-  <div class="card" id="log"><div><b>ATLAS:</b> Systems nominal. Wake-word ('Atlas'), predictive intent, AST skill synthesizer, email gate, and OS control armed.</div></div>
+  <div class="card full-only" id="log"><div><b>ATLAS:</b> Systems nominal. Tray daemon, Alt+Shift+A hotkey, offline fallback, UIA automation, send2trash undo, and PIN lock armed.</div></div>
   <form id="f">
-    <input id="q" placeholder="Issue directive (e.g. 'Activate Work Protocol', 'Play Daft Punk on YouTube')..." />
+    <input id="q" placeholder="Issue directive (or press Alt+Shift+A for voice)..." />
     <button class="send" type="submit">RUN</button>
   </form>
   <script>
     const BASE = 'http://127.0.0.1:{config.ATLAS_BRIDGE_PORT}';
+    window.setAmbientMode = (enabled) => {{
+      document.body.classList.toggle('ambient', Boolean(enabled));
+    }};
     async function refreshSpecs(){{
-      const r = await fetch(BASE + '/execute', {{method:'POST', headers:{{'Content-Type':'application/json'}}, body:JSON.stringify({{toolName:'get_system_specs', args:{{}}}})}});
-      const d = await r.json();
-      document.getElementById('telemetry').innerText =
-        'CPU: ' + d.cpu.usage_percent + '%  |  RAM: ' + d.memory.usage_percent +
-        '% (' + d.memory.used_gb + '/' + d.memory.total_gb + ' GB)  |  Disk: ' + d.disk.free_gb + ' GB Free';
+      try {{
+        const [sr, secR] = await Promise.all([
+          fetch(BASE + '/execute', {{method:'POST', headers:{{'Content-Type':'application/json'}}, body:JSON.stringify({{toolName:'get_system_specs', args:{{}}}})}}),
+          fetch(BASE + '/security/status')
+        ]);
+        const d = await sr.json();
+        const sec = await secR.json();
+        document.getElementById('telemetry').innerText =
+          'CPU: ' + d.cpu.usage_percent + '%  |  RAM: ' + d.memory.usage_percent +
+          '% (' + d.memory.used_gb + '/' + d.memory.total_gb + ' GB)  |  Disk: ' + d.disk.free_gb + ' GB Free';
+        document.getElementById('lockBadge').innerText = sec.locked ? 'LOCKED (PIN)' : 'UNLOCKED';
+      }} catch (e) {{}}
+    }}
+    async function toggleSecurityLock(){{
+      const sec = await (await fetch(BASE + '/security/status')).json();
+      const pin = prompt(sec.locked ? 'Enter ATLAS_SECURITY_PIN to unlock:' : 'Enter Security PIN to lock:');
+      if (!pin) return;
+      const endpoint = sec.locked ? '/security/unlock' : '/security/lock';
+      const r = await (await fetch(BASE + endpoint, {{method:'POST', headers:{{'Content-Type':'application/json'}}, body:JSON.stringify({{pin}})}})).json();
+      const log = document.getElementById('log');
+      log.innerHTML += '<div style="margin-top:6px;color:#fcd34d"><b>[SECURITY]</b> ' + JSON.stringify(r) + '</div>';
+      refreshSpecs();
     }}
     async function execTool(toolName, args){{
       const r = await fetch(BASE + '/execute', {{method:'POST', headers:{{'Content-Type':'application/json'}}, body:JSON.stringify({{toolName, args}})}});
@@ -1843,14 +2599,96 @@ def main():
 </body>
 </html>"""
 
-    webview.create_window(
+    window = webview.create_window(
         "Atlas - Autonomous Desktop Co-Pilot",
         html=hud_html,
         width=1100,
         height=760,
         background_color="#050714",
     )
+
+    def show_hud():
+        try:
+            window.show()
+            window.restore()
+            window.on_top = True
+            window.on_top = False
+        except Exception:
+            pass
+
+    def toggle_ambient_orb():
+        state["ambient"] = not state["ambient"]
+        try:
+            if state["ambient"]:
+                window.resize(460, 260)
+                window.evaluate_js("window.setAmbientMode && window.setAmbientMode(true)")
+            else:
+                window.resize(1100, 760)
+                window.evaluate_js("window.setAmbientMode && window.setAmbientMode(false)")
+            show_hud()
+        except Exception:
+            pass
+
+    def summon_and_listen():
+        show_hud()
+        daemon.trigger_listen_now(duration_sec=14.0)
+        atlas.voice.speak(f"Listening, {atlas.honorific}.")
+
+    def toggle_wake_word():
+        paused = daemon.toggle_pause()
+        atlas.voice.speak("Wake word paused." if paused else "Wake word resumed.")
+
+    def quit_atlas():
+        state["quitting"] = True
+        if state["tray_icon"] is not None:
+            try:
+                state["tray_icon"].stop()
+            except Exception:
+                pass
+        try:
+            window.destroy()
+        except Exception:
+            pass
+
+    def on_closing():
+        if not state["quitting"]:
+            try:
+                window.hide()
+            except Exception:
+                pass
+            return False  # Minimize silently to system tray instead of terminating agent
+        return True
+
+    window.events.closing += on_closing
+
+    if keyboard is not None:
+        try:
+            keyboard.add_hotkey("alt+shift+a", summon_and_listen)
+        except Exception as exc:
+            print(f"[Hotkey] Alt+Shift+A registration skipped: {exc}")
+
+    if pystray is not None:
+        menu = pystray.Menu(
+            pystray.MenuItem("Show HUD", lambda icon, item: show_hud(), default=True),
+            pystray.MenuItem("Toggle Ambient Orb", lambda icon, item: toggle_ambient_orb()),
+            pystray.MenuItem(
+                lambda item: "Resume Wake Word" if daemon.paused else "Pause Wake Word",
+                lambda icon, item: toggle_wake_word(),
+            ),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Quit Atlas", lambda icon, item: quit_atlas()),
+        )
+        tray = pystray.Icon("AtlasCoPilot", _build_tray_icon_image(), "Atlas Desktop Co-Pilot", menu)
+        state["tray_icon"] = tray
+        threading.Thread(target=tray.run, daemon=True).start()
+
     webview.start()
+
+    if keyboard is not None:
+        try:
+            keyboard.unhook_all_hotkeys()
+        except Exception:
+            pass
     daemon.stop()
     atlas.watcher.stop()
 

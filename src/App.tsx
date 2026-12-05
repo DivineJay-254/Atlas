@@ -24,6 +24,10 @@ import {
   ArrowRight,
   Cpu,
   Zap,
+  Lock,
+  Unlock,
+  KeyRound,
+  Undo2,
 } from 'lucide-react';
 import { ArcCore } from './components/ArcCore';
 import { TelemetryPanel } from './components/TelemetryPanel';
@@ -37,12 +41,15 @@ import { useVoiceEngine } from './hooks/useVoiceEngine';
 import { safeFetchJson } from './utils/safeFetchJson';
 import {
   AgentBridgeStatus,
+  AtlasModelId,
   MemoryPreferences,
   MemoryState,
   Message,
   PendingEmailDraft,
+  PendingPinAction,
   PredictiveIntent,
   ProactiveAlert,
+  SecurityStatus,
   SubAgentStatus,
   SystemSpecs,
   WeatherData,
@@ -50,6 +57,7 @@ import {
 
 export default function App() {
   const [commanderTitle, setCommanderTitle] = useState<'Sir' | 'Madam'>('Sir');
+  const [atlasModel, setAtlasModel] = useState<AtlasModelId>('gemini-4-hydrogen');
   const [voicePitchHz, setVoicePitchHz] = useState<number>(128);
   const [status, setStatus] = useState<'IDLE' | 'LISTENING' | 'COMPUTING' | 'SPEAKING'>('IDLE');
   const [isAudioMuted, setIsAudioMuted] = useState(false);
@@ -99,14 +107,31 @@ export default function App() {
   const [visionStatusNote, setVisionStatusNote] = useState<string>('');
   const [isAnalyzingVision, setIsAnalyzingVision] = useState(false);
 
-  // Modals
+  // Modals & Security PIN Gate
   const [isTerminalOpen, setIsTerminalOpen] = useState(false);
   const [isCodebaseOpen, setIsCodebaseOpen] = useState(false);
   const [isMemoryOpen, setIsMemoryOpen] = useState(false);
+  const [securityStatus, setSecurityStatus] = useState<SecurityStatus>({
+    locked: false,
+    pinConfigured: false,
+    envPinActive: false,
+    pendingCount: 0,
+  });
+  const [pendingPinActions, setPendingPinActions] = useState<PendingPinAction[]>([]);
+  const [isPinModalOpen, setIsPinModalOpen] = useState(false);
+  const [pinModalMode, setPinModalMode] = useState<'setup' | 'unlock'>('setup');
+  const [pinInput, setPinInput] = useState('');
+  const [inlinePinInputs, setInlinePinInputs] = useState<Record<string, string>>({});
+  const [pinError, setPinError] = useState('');
+  const [isSubmittingPin, setIsSubmittingPin] = useState(false);
 
   const [currentTime, setCurrentTime] = useState<string>('');
 
   const currentAudioRef = useRef<HTMLAudioElement | null>(null);
+  const speechUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const speechSafetyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingAutoSpeakRef = useRef<{ id: string; text: string } | null>(null);
+  const hasUserGestureRef = useRef(false);
   const screenVideoRef = useRef<HTMLVideoElement | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -127,41 +152,93 @@ export default function App() {
 
   // Full-duplex Barge-In Interruption
   const handleBargeIn = useCallback(() => {
+    pendingAutoSpeakRef.current = null;
+    if (speechSafetyTimerRef.current) {
+      clearTimeout(speechSafetyTimerRef.current);
+      speechSafetyTimerRef.current = null;
+    }
     if (currentAudioRef.current) {
       currentAudioRef.current.pause();
       currentAudioRef.current.currentTime = 0;
       currentAudioRef.current = null;
     }
+    speechUtteranceRef.current = null;
     if ('speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
     setPlayingAudioId(null);
-    setStatus('LISTENING');
+    setStatus('IDLE');
   }, []);
 
   const fallbackWebSpeech = useCallback(
-    (text: string) => {
-      if ('speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-        const cleanText = text.replace(/[*#`_]/g, '').slice(0, 320);
-        const utterance = new SpeechSynthesisUtterance(cleanText);
-        utterance.rate = 1.05;
-        utterance.pitch = commanderTitle === 'Madam' ? 1.05 : 0.9;
-
-        utterance.onend = () => {
-          setPlayingAudioId(null);
-          setStatus('IDLE');
-        };
-        utterance.onerror = () => {
-          setPlayingAudioId(null);
-          setStatus('IDLE');
-        };
-
-        window.speechSynthesis.speak(utterance);
-      } else {
+    (msgId: string, text: string) => {
+      if (!('speechSynthesis' in window)) {
         setPlayingAudioId(null);
         setStatus('IDLE');
+        return;
       }
+
+      if (speechSafetyTimerRef.current) {
+        clearTimeout(speechSafetyTimerRef.current);
+        speechSafetyTimerRef.current = null;
+      }
+
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.resume();
+
+      const cleanText = text
+        .replace(/[*#`_]/g, '')
+        .replace(/\[.*?\]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 420);
+
+      if (!cleanText) {
+        setPlayingAudioId(null);
+        setStatus('IDLE');
+        return;
+      }
+
+      const utterance = new SpeechSynthesisUtterance(cleanText);
+      speechUtteranceRef.current = utterance;
+
+      const voices = window.speechSynthesis.getVoices();
+      const englishVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('en'));
+      if (englishVoices.length > 0) {
+        const preferredVoice =
+          commanderTitle === 'Madam'
+            ? englishVoices.find((v) => /female|zira|samantha|libby|jenny|aria|natural/i.test(v.name)) ||
+              englishVoices[0]
+            : englishVoices.find((v) => /male|daniel|ryan|guy|george|david|natural/i.test(v.name)) ||
+              englishVoices[0];
+        utterance.voice = preferredVoice;
+      }
+
+      utterance.rate = 1.03;
+      utterance.pitch = commanderTitle === 'Madam' ? 1.06 : 0.9;
+      utterance.volume = 1;
+
+      const finalize = () => {
+        if (speechSafetyTimerRef.current) {
+          clearTimeout(speechSafetyTimerRef.current);
+          speechSafetyTimerRef.current = null;
+        }
+        speechUtteranceRef.current = null;
+        setPlayingAudioId(null);
+        setStatus('IDLE');
+      };
+
+      utterance.onend = finalize;
+      utterance.onerror = () => {
+        if (!hasUserGestureRef.current) {
+          pendingAutoSpeakRef.current = { id: msgId, text };
+        }
+        finalize();
+      };
+
+      // Guard against browser speechSynthesis stalls where onend fails to fire
+      speechSafetyTimerRef.current = setTimeout(finalize, 20_000);
+      window.speechSynthesis.speak(utterance);
     },
     [commanderTitle]
   );
@@ -170,10 +247,15 @@ export default function App() {
     async (msgId: string, text: string) => {
       if (isAudioMutedRef.current) return;
 
+      if (speechSafetyTimerRef.current) {
+        clearTimeout(speechSafetyTimerRef.current);
+        speechSafetyTimerRef.current = null;
+      }
       if (currentAudioRef.current) {
         currentAudioRef.current.pause();
         currentAudioRef.current = null;
       }
+      speechUtteranceRef.current = null;
       if ('speechSynthesis' in window) {
         window.speechSynthesis.cancel();
       }
@@ -182,10 +264,10 @@ export default function App() {
       setStatus('SPEAKING');
 
       try {
-        const res = await fetch('/api/tts/elevenlabs', {
+        const res = await fetch('/api/tts/speak', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text }),
+          body: JSON.stringify({ text, commanderTitle }),
         });
 
         const contentType = (res.headers.get('content-type') || '').toLowerCase();
@@ -196,26 +278,65 @@ export default function App() {
           currentAudioRef.current = audio;
 
           audio.onended = () => {
+            if (currentAudioRef.current === audio) {
+              currentAudioRef.current = null;
+            }
             setPlayingAudioId(null);
             setStatus('IDLE');
             URL.revokeObjectURL(audioUrl);
           };
 
           audio.onerror = () => {
-            fallbackWebSpeech(text);
+            URL.revokeObjectURL(audioUrl);
+            fallbackWebSpeech(msgId, text);
           };
 
-          await audio.play();
-          return;
+          try {
+            await audio.play();
+            return;
+          } catch (playErr: any) {
+            URL.revokeObjectURL(audioUrl);
+            currentAudioRef.current = null;
+            if (playErr?.name === 'NotAllowedError' && !hasUserGestureRef.current) {
+              pendingAutoSpeakRef.current = { id: msgId, text };
+              setPlayingAudioId(null);
+              setStatus('IDLE');
+              return;
+            }
+          }
         }
       } catch {
         // Fallback to browser TTS
       }
 
-      fallbackWebSpeech(text);
+      fallbackWebSpeech(msgId, text);
     },
-    [fallbackWebSpeech]
+    [commanderTitle, fallbackWebSpeech]
   );
+
+  useEffect(() => {
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.getVoices();
+    }
+    const unlockAudio = () => {
+      hasUserGestureRef.current = true;
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.getVoices();
+        window.speechSynthesis.resume();
+      }
+      if (pendingAutoSpeakRef.current && !isAudioMutedRef.current) {
+        const queued = pendingAutoSpeakRef.current;
+        pendingAutoSpeakRef.current = null;
+        void playSpeech(queued.id, queued.text);
+      }
+    };
+    window.addEventListener('pointerdown', unlockAudio, { passive: true });
+    window.addEventListener('keydown', unlockAudio, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlockAudio);
+      window.removeEventListener('keydown', unlockAudio);
+    };
+  }, [playSpeech]);
 
   const fetchMemory = useCallback(async () => {
     const res = await safeFetchJson<MemoryState>('/api/memory');
@@ -223,6 +344,12 @@ export default function App() {
       setMemoryState(res.data);
       if (res.data.preferences?.commanderTitle) {
         setCommanderTitle(res.data.preferences.commanderTitle);
+      }
+      if (
+        res.data.preferences?.atlasModel === 'gemini-4-hydrogen' ||
+        res.data.preferences?.atlasModel === 'gemini-3.1-flash-lite'
+      ) {
+        setAtlasModel(res.data.preferences.atlasModel);
       }
       if (res.data.preferences?.watchThresholds) {
         setThresholds(res.data.preferences.watchThresholds);
@@ -246,6 +373,24 @@ export default function App() {
     }
   }, []);
 
+  const fetchSecurityState = useCallback(async () => {
+    const [statusRes, pendingRes] = await Promise.all([
+      safeFetchJson<SecurityStatus & { status?: string }>('/api/security/status'),
+      safeFetchJson<{ pending?: PendingPinAction[] }>('/api/security/pending'),
+    ]);
+    if (statusRes.ok && statusRes.data) {
+      setSecurityStatus({
+        locked: Boolean(statusRes.data.locked),
+        pinConfigured: Boolean(statusRes.data.pinConfigured),
+        envPinActive: Boolean(statusRes.data.envPinActive),
+        pendingCount: Number(statusRes.data.pendingCount || 0),
+      });
+    }
+    if (pendingRes.ok && pendingRes.data) {
+      setPendingPinActions(pendingRes.data.pending || []);
+    }
+  }, []);
+
   // Probe both server-side bridge and browser-local localhost:8765 bridge safely
   const checkLocalAgentBridge = useCallback(async () => {
     try {
@@ -261,6 +406,8 @@ export default function App() {
           url: 'http://localhost:8765',
           platform: localRes.data?.platform || 'Windows',
           capabilities: localRes.data?.capabilities || [],
+          securityLocked: Boolean(localRes.data?.security_locked),
+          rollbackCount: Number(localRes.data?.rollback_count || 0),
           lastChecked: new Date().toLocaleTimeString(),
         });
         return;
@@ -287,8 +434,6 @@ export default function App() {
       const res = await safeFetchJson<{ status: string; specs: SystemSpecs }>('/api/telemetry/live');
       if (res.ok && res.data?.status === 'success' && res.data.specs) {
         setSystemSpecs(res.data.specs);
-      } else if (!quiet && res.error) {
-        console.warn('Telemetry fetch error:', res.error);
       }
     } finally {
       if (!quiet) setIsLoadingSpecs(false);
@@ -329,6 +474,7 @@ export default function App() {
     fetchTelemetry();
     fetchPendingDrafts();
     fetchPredictiveIntent();
+    fetchSecurityState();
     checkLocalAgentBridge();
 
     const telemetryInterval = setInterval(() => {
@@ -347,6 +493,7 @@ export default function App() {
     evtSource.onmessage = (event) => {
       try {
         const alert: ProactiveAlert = JSON.parse(event.data);
+        if (!alert || !alert.id || !alert.message) return;
         setActiveAlert(alert);
 
         const alertMsg: Message = {
@@ -367,6 +514,9 @@ export default function App() {
         // Ignore malformed event
       }
     };
+    evtSource.onerror = () => {
+      // Quietly allow EventSource auto-reconnect when backend restarts or is offline
+    };
 
     return () => {
       clearInterval(telemetryInterval);
@@ -380,6 +530,7 @@ export default function App() {
     fetchWeather,
     fetchPendingDrafts,
     fetchPredictiveIntent,
+    fetchSecurityState,
     checkLocalAgentBridge,
     playSpeech,
     commanderTitle,
@@ -391,6 +542,15 @@ export default function App() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ commanderTitle: nextTitle }),
+    });
+  }, []);
+
+  const handleAtlasModelChange = useCallback(async (nextModel: AtlasModelId) => {
+    setAtlasModel(nextModel);
+    await safeFetchJson('/api/memory/preference', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ atlasModel: nextModel }),
     });
   }, []);
 
@@ -419,6 +579,24 @@ export default function App() {
       body: JSON.stringify({ draftId: draft.id }),
     });
 
+    if (res.data?.status === 'pin_required') {
+      await fetchSecurityState();
+      const pinMsg: Message = {
+        id: `mail-pin-${Date.now()}`,
+        role: 'assistant',
+        content: res.data?.message || `Security Lock active: enter your PIN to send email to ${draft.to}, ${commanderTitle}.`,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        commanderTitle,
+        modelUsed: 'Security PIN Gate',
+        isProactiveAlert: true,
+      };
+      setMessages((prev) => [...prev, pinMsg]);
+      if (!isAudioMutedRef.current) {
+        playSpeech(pinMsg.id, pinMsg.content);
+      }
+      return;
+    }
+
     if (bridgeStatus.connected) {
       fetch(`${bridgeStatus.url}/execute`, {
         method: 'POST',
@@ -438,6 +616,7 @@ export default function App() {
 
     await fetchPendingDrafts();
     await fetchPredictiveIntent();
+    await fetchSecurityState();
 
     const msg: Message = {
       id: `mail-ok-${Date.now()}`,
@@ -616,6 +795,7 @@ export default function App() {
         'play_youtube_music',
         'media_control',
         'os_control',
+        'undo_last_action',
         'run_protocol',
         'skill_synthesizer',
         'click_screen_coordinates',
@@ -638,6 +818,142 @@ export default function App() {
     [bridgeStatus]
   );
 
+  // Security Lock & PIN Gate Handlers
+  const handleToggleSecurityLock = async () => {
+    setPinError('');
+    if (securityStatus.locked) {
+      setPinModalMode('unlock');
+      setPinInput('');
+      setIsPinModalOpen(true);
+      return;
+    }
+
+    if (!securityStatus.pinConfigured) {
+      setPinModalMode('setup');
+      setPinInput('');
+      setIsPinModalOpen(true);
+      return;
+    }
+
+    const res = await safeFetchJson<any>('/api/security/toggle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lock: true }),
+    });
+    if (res.ok && res.data) {
+      await fetchSecurityState();
+    } else if (res.data?.pinRequiredToSetup) {
+      setPinModalMode('setup');
+      setPinInput('');
+      setIsPinModalOpen(true);
+    }
+  };
+
+  const handleSubmitPinModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanPin = pinInput.trim();
+    if (!cleanPin) return;
+    setIsSubmittingPin(true);
+    setPinError('');
+    try {
+      if (pinModalMode === 'setup') {
+        const res = await safeFetchJson<any>('/api/security/setup-pin', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin: cleanPin, lock: true }),
+        });
+        if (!res.ok || res.data?.status === 'error') {
+          setPinError(res.data?.error || res.error || 'Unable to set Security PIN.');
+          return;
+        }
+      } else {
+        const res = await safeFetchJson<any>('/api/security/toggle', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ lock: false, pin: cleanPin }),
+        });
+        if (!res.ok || res.data?.status === 'error') {
+          setPinError(res.data?.error || res.error || 'Invalid Security PIN.');
+          return;
+        }
+      }
+      setPinInput('');
+      setIsPinModalOpen(false);
+      await fetchSecurityState();
+    } finally {
+      setIsSubmittingPin(false);
+    }
+  };
+
+  const handleAuthorizePendingPin = async (actionId: string, providedPin?: string) => {
+    const cleanPin = (providedPin ?? inlinePinInputs[actionId] ?? '').trim();
+    if (!cleanPin) return;
+
+    const res = await safeFetchJson<any>('/api/security/verify-pin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: cleanPin, pendingActionId: actionId }),
+    });
+
+    if (!res.ok || res.data?.status === 'error') {
+      const errMsg: Message = {
+        id: `pin-err-${Date.now()}`,
+        role: 'assistant',
+        content: res.data?.error || res.error || `Security PIN rejected, ${commanderTitle}. Action remains paused.`,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        commanderTitle,
+        modelUsed: 'Security PIN Gate',
+        isProactiveAlert: true,
+      };
+      setMessages((prev) => [...prev, errMsg]);
+      return;
+    }
+
+    setInlinePinInputs((prev) => {
+      const next = { ...prev };
+      delete next[actionId];
+      return next;
+    });
+
+    if (res.data?.executed?.toolName && res.data?.result?.action_id && bridgeStatus.connected) {
+      relayToolCallsToLocalBridge([
+        {
+          name: res.data.executed.toolName,
+          args: {},
+          result: res.data.result,
+        },
+      ]);
+    }
+
+    await fetchPendingDrafts();
+    await fetchSecurityState();
+
+    const okMsg: Message = {
+      id: `pin-ok-${Date.now()}`,
+      role: 'assistant',
+      content:
+        res.data?.result?.message ||
+        res.data?.result?.stdout ||
+        `PIN verified. Authorized sensitive action (${res.data?.executed?.summary || 'completed'}), ${commanderTitle}.`,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      commanderTitle,
+      modelUsed: 'Security PIN Gate',
+    };
+    setMessages((prev) => [...prev, okMsg]);
+    if (!isAudioMutedRef.current) {
+      playSpeech(okMsg.id, okMsg.content);
+    }
+  };
+
+  const handleCancelPendingPin = async (actionId: string) => {
+    await safeFetchJson('/api/security/cancel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pendingActionId: actionId }),
+    });
+    await fetchSecurityState();
+  };
+
   const dismissPredictiveIntent = async (id: string) => {
     setAnticipatedIntent(null);
     await safeFetchJson('/api/predictive/dismiss', {
@@ -654,6 +970,123 @@ export default function App() {
     if (!text) return;
 
     const lower = text.toLowerCase();
+
+    // Direct voice/text mute ("shut up") and unmute ("mic on") commands
+    if (
+      /^(?:(?:hey\s+)?atlas[\s,]+)?(?:shut\s+up|be\s+quiet|quiet\s+down|stop\s+talking|stop\s+listening|mute\s+(?:the\s+)?mic|mic\s+off|go\s+to\s+sleep|silence)[.!?]*$/i.test(
+        text
+      )
+    ) {
+      setInputDirective('');
+      handleBargeIn();
+      voice.muteMic('Mic muted ("shut up") — tap orb or type "mic on" to resume');
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `msg-${Date.now()}`,
+          role: 'user',
+          content: text,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          commanderTitle,
+        },
+        {
+          id: `mute-${Date.now()}`,
+          role: 'assistant',
+          content: `Standing down microphone and audio output, ${commanderTitle}. Say or type "mic on" or tap the Arc Core when you need me again.`,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          commanderTitle,
+          modelUsed: 'Voice Control',
+        },
+      ]);
+      return;
+    }
+
+    if (
+      /^(?:(?:hey\s+)?atlas[\s,]+)?(?:mic\s+on|start\s+listening|unmute\s+mic|wake\s+up)[.!?]*$/i.test(
+        text
+      )
+    ) {
+      setInputDirective('');
+      voice.unmuteMic();
+      const reply = `Microphone and wake-word listener armed, ${commanderTitle}.`;
+      const msgId = `unmute-${Date.now()}`;
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `msg-${Date.now()}`,
+          role: 'user',
+          content: text,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          commanderTitle,
+        },
+        {
+          id: msgId,
+          role: 'assistant',
+          content: reply,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          commanderTitle,
+          modelUsed: 'Voice Control',
+        },
+      ]);
+      if (!isAudioMutedRef.current) {
+        playSpeech(msgId, reply);
+      }
+      return;
+    }
+
+    // Voice / Text Security PIN authorization shortcut (masked from chat transcript)
+    const pinUnlockMatch = text.match(/^(?:unlock\s+(?:with\s+)?pin)\s*[:=]?\s*(\S+)$/i);
+    if (pinUnlockMatch) {
+      setInputDirective('');
+      const res = await safeFetchJson<any>('/api/security/toggle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lock: false, pin: pinUnlockMatch[1] }),
+      });
+      await fetchSecurityState();
+      const replyMsg: Message = {
+        id: `pin-unlock-${Date.now()}`,
+        role: 'assistant',
+        content: res.ok ? res.data?.message || `Security Lock disarmed, ${commanderTitle}.` : res.data?.error || 'Invalid Security PIN.',
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        commanderTitle,
+        modelUsed: 'Security PIN Gate',
+        isProactiveAlert: !res.ok,
+      };
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `msg-pin-${Date.now()}`,
+          role: 'user',
+          content: 'Unlock PIN ••••',
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          commanderTitle,
+        },
+        replyMsg,
+      ]);
+      if (!isAudioMutedRef.current) {
+        playSpeech(replyMsg.id, replyMsg.content);
+      }
+      return;
+    }
+
+    const pinMatch = text.match(/^(?:authorize\s+pin|verify\s+pin|pin)\s*[:=]?\s*(\S+)$/i);
+    if (pinMatch) {
+      setInputDirective('');
+      const targetId = pendingPinActions[0]?.id || '';
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `msg-pin-${Date.now()}`,
+          role: 'user',
+          content: 'PIN ••••',
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          commanderTitle,
+        },
+      ]);
+      await handleAuthorizePendingPin(targetId, pinMatch[1]);
+      return;
+    }
 
     // Voice shortcut for Email Safety Gate confirmation/cancellation
     if (pendingDrafts.length > 0) {
@@ -716,6 +1149,7 @@ export default function App() {
           history,
           deviceCoords,
           commanderTitle,
+          atlasModel,
           screenFrame: activeFrame,
         }),
       });
@@ -761,16 +1195,18 @@ export default function App() {
 
       fetchMemory();
       fetchPredictiveIntent();
+      fetchSecurityState();
     } catch (err: any) {
       const errMsg: Message = {
         id: `err-${Date.now()}`,
         role: 'assistant',
         content:
           err?.message ||
-          `Subsystem alert: Exception occurred during directive execution, ${commanderTitle}.`,
+          `Unable to complete directive right now, ${commanderTitle}. Please try again shortly.`,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         commanderTitle,
-        isProactiveAlert: true,
+        modelUsed: 'Subsystem Diagnostics',
+        isProactiveAlert: false,
       };
       setMessages((prev) => [...prev, errMsg]);
       setStatus('IDLE');
@@ -796,6 +1232,9 @@ export default function App() {
     });
     if (!res.ok) {
       return { status: 'error', error: res.error || 'Terminal request failed' };
+    }
+    if (res.data?.result?.status === 'pin_required') {
+      await fetchSecurityState();
     }
     return res.data?.result;
   };
@@ -901,6 +1340,40 @@ export default function App() {
             </div>
 
             <button
+              onClick={handleToggleSecurityLock}
+              className={`flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer transition-colors ${
+                securityStatus.locked
+                  ? 'bg-amber-950/60 border-amber-400/50 text-amber-300'
+                  : 'bg-slate-900/60 border-slate-800 text-slate-300 hover:border-cyan-500/40'
+              }`}
+              title={
+                securityStatus.locked
+                  ? 'Security Lock ARMED (sensitive terminal, email, & file modifications require PIN) — click to unlock'
+                  : 'Security Lock DISARMED — click to arm PIN lock'
+              }
+            >
+              {securityStatus.locked ? (
+                <Lock className="w-3.5 h-3.5 text-amber-400" />
+              ) : (
+                <Unlock className="w-3.5 h-3.5 text-slate-400" />
+              )}
+              <span className="font-semibold">
+                {securityStatus.locked ? 'PIN LOCKED' : 'UNLOCKED'}
+              </span>
+            </button>
+
+            <select
+              value={atlasModel}
+              onChange={(e) => handleAtlasModelChange(e.target.value as AtlasModelId)}
+              aria-label="Atlas AI Model"
+              title="Select Atlas reasoning model"
+              className="bg-slate-900/80 border border-cyan-500/30 hover:border-cyan-400/60 text-cyan-200 rounded-lg px-2 py-1.5 font-mono text-[11px] font-semibold focus:outline-none cursor-pointer"
+            >
+              <option value="gemini-4-hydrogen">MODEL: 4-Hydrogen</option>
+              <option value="gemini-3.1-flash-lite">MODEL: 3.1 Flash-Lite</option>
+            </select>
+
+            <button
               onClick={checkLocalAgentBridge}
               className={`flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer transition-colors ${
                 bridgeStatus.connected
@@ -922,6 +1395,18 @@ export default function App() {
           </div>
 
           <div className="flex items-center space-x-2">
+            {/* Compact Security Lock Button for smaller viewports */}
+            <button
+              onClick={handleToggleSecurityLock}
+              className={`xl:hidden p-2 rounded-lg border transition-colors cursor-pointer ${
+                securityStatus.locked
+                  ? 'bg-amber-950/60 border-amber-400/50 text-amber-300'
+                  : 'bg-slate-900 border-cyan-500/30 text-slate-300'
+              }`}
+              title={securityStatus.locked ? 'Security Lock Armed' : 'Arm Security PIN Lock'}
+            >
+              {securityStatus.locked ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
+            </button>
             {/* Compact / Ambient Orb Toggle */}
             <button
               onClick={() => setIsAmbientMode(!isAmbientMode)}
@@ -1049,6 +1534,54 @@ export default function App() {
               </div>
             </div>
           )}
+
+          {/* Security PIN Authorization Gate Banners */}
+          {pendingPinActions.map((pinAct) => (
+            <div
+              key={pinAct.id}
+              className="rounded-xl px-4 py-3 border border-amber-400/60 bg-amber-950/60 text-amber-100 backdrop-blur-md flex flex-col sm:flex-row sm:items-center justify-between gap-3 glow-amber"
+            >
+              <div className="flex items-start space-x-3">
+                <KeyRound className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <div className="font-mono text-xs font-bold uppercase tracking-wider text-amber-300">
+                    Security PIN Required ({pinAct.category}) · Say &quot;PIN &lt;code&gt;&quot; or Enter Below
+                  </div>
+                  <div className="text-xs font-mono text-white">{pinAct.summary}</div>
+                </div>
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleAuthorizePendingPin(pinAct.id);
+                }}
+                className="flex items-center space-x-2 shrink-0"
+              >
+                <input
+                  type="password"
+                  value={inlinePinInputs[pinAct.id] || ''}
+                  onChange={(e) =>
+                    setInlinePinInputs((prev) => ({ ...prev, [pinAct.id]: e.target.value }))
+                  }
+                  placeholder="Enter PIN..."
+                  className="w-32 bg-slate-950/90 border border-amber-400/40 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-300"
+                />
+                <button
+                  type="submit"
+                  className="px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-mono text-xs font-bold rounded-lg cursor-pointer"
+                >
+                  Authorize
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCancelPendingPin(pinAct.id)}
+                  className="px-2.5 py-1.5 bg-slate-900 hover:bg-red-950/60 text-red-300 border border-red-500/30 font-mono text-xs rounded-lg cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </form>
+            </div>
+          ))}
 
           {/* Email Confirmation Safety Gate Banner */}
           {pendingDrafts.map((draft) => (
@@ -1252,6 +1785,14 @@ export default function App() {
                 >
                   Synthesize Skill
                 </button>
+                <button
+                  onClick={() => handleSendDirective('Undo last desktop action')}
+                  className="px-2.5 py-1 bg-slate-950/70 hover:bg-cyan-950/60 text-slate-300 hover:text-cyan-200 border border-slate-800 hover:border-cyan-500/40 rounded-lg text-xs font-mono transition-colors cursor-pointer flex items-center space-x-1"
+                  title="Revert last moved or Recycle-Bin trashed file or window state"
+                >
+                  <Undo2 className="w-3 h-3" />
+                  <span>Undo Last Action</span>
+                </button>
               </div>
             </div>
 
@@ -1334,6 +1875,67 @@ export default function App() {
           }
         }}
       />
+      {/* Security Lock / PIN Modal */}
+      {isPinModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
+          <div className="w-full max-w-md bg-slate-950 border border-amber-400/40 rounded-2xl shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-3.5 bg-slate-900 border-b border-amber-500/20">
+              <div className="flex items-center space-x-2">
+                <KeyRound className="w-4 h-4 text-amber-300" />
+                <span className="font-mono text-xs uppercase tracking-wider text-amber-300 font-semibold">
+                  {pinModalMode === 'setup'
+                    ? 'Configure Atlas Security PIN'
+                    : 'Verify PIN to Unlock Sensitive Actions'}
+                </span>
+              </div>
+              <button
+                onClick={() => setIsPinModalOpen(false)}
+                className="text-slate-400 hover:text-red-400 p-1 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSubmitPinModal} className="p-5 space-y-4">
+              <p className="text-xs text-slate-300 leading-relaxed">
+                {pinModalMode === 'setup'
+                  ? 'Set a 4–32 character Security PIN. When armed, destructive terminal commands, outbound emails, and file modifications require this PIN.'
+                  : 'Enter your Security PIN to disarm the sensitive-action gate.'}
+              </p>
+              <input
+                type="password"
+                autoFocus
+                value={pinInput}
+                onChange={(e) => setPinInput(e.target.value)}
+                placeholder={pinModalMode === 'setup' ? 'Create Security PIN (min 4 chars)...' : 'Enter Security PIN...'}
+                className="w-full bg-slate-900 border border-amber-500/30 rounded-xl px-3.5 py-2.5 text-sm font-mono text-slate-100 focus:outline-none focus:border-amber-400"
+              />
+              {pinError && (
+                <p className="text-xs font-mono text-red-400">{pinError}</p>
+              )}
+              <div className="flex justify-end space-x-2">
+                <button
+                  type="button"
+                  onClick={() => setIsPinModalOpen(false)}
+                  className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-slate-300 font-mono text-xs rounded-lg border border-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={!pinInput.trim() || isSubmittingPin}
+                  className="px-4 py-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-mono text-xs font-bold rounded-lg cursor-pointer"
+                >
+                  {isSubmittingPin
+                    ? 'Verifying...'
+                    : pinModalMode === 'setup'
+                    ? 'Save & Arm Lock'
+                    : 'Unlock'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

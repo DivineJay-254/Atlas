@@ -1,0 +1,113 @@
+{
+  "preferences": {
+    "commanderTitle": "Sir",
+    "atlasModel": "gemini-4-hydrogen",
+    "securityLocked": true,
+    "watchThresholds": {
+      "cpu": 85,
+      "memory": 85,
+      "battery": 20
+    }
+  },
+  "projectContext": [
+    {
+      "id": "ctx-init-1",
+      "note": "Atlas v2.4 Workstation running autonomous telemetry, vision analysis, and Windows desktop agent bridge.",
+      "createdAt": "2026-12-05T20:20:24.077Z"
+    }
+  ],
+  "directives": [
+    {
+      "id": "dir-u-1796502112788",
+      "role": "user",
+      "content": "hey Atlas",
+      "timestamp": "08:21 PM",
+      "commanderTitle": "Sir"
+    },
+    {
+      "id": "dir-u-1796502255097",
+      "role": "user",
+      "content": "this might be used by millions of people",
+      "timestamp": "08:24 PM",
+      "commanderTitle": "Madam"
+    },
+    {
+      "id": "dir-u-1796502258269",
+      "role": "user",
+      "content": "bye-bye",
+      "timestamp": "08:24 PM",
+      "commanderTitle": "Madam"
+    },
+    {
+      "id": "dir-u-1796502261561",
+      "role": "user",
+      "content": "your work children",
+      "timestamp": "08:24 PM",
+      "commanderTitle": "Madam"
+    },
+    {
+      "id": "dir-u-1796502274282",
+      "role": "user",
+      "content": "no that's not Project",
+      "timestamp": "08:24 PM",
+      "commanderTitle": "Sir"
+    },
+    {
+      "id": "dir-u-1796502292209",
+      "role": "user",
+      "content": "I'm sorry okay",
+      "timestamp": "08:24 PM",
+      "commanderTitle": "Sir"
+    },
+    {
+      "id": "dir-u-1796502297599",
+      "role": "user",
+      "content": "it looks so grumpy",
+      "timestamp": "08:24 PM",
+      "commanderTitle": "Madam"
+    },
+    {
+      "id": "dir-u-1796502300801",
+      "role": "user",
+      "content": "this people I'm not already",
+      "timestamp": "08:25 PM",
+      "commanderTitle": "Madam"
+    },
+    {
+      "id": "dir-u-1796502303397",
+      "role": "user",
+      "content": "until this day",
+      "timestamp": "08:25 PM",
+      "commanderTitle": "Madam"
+    },
+    {
+      "id": "dir-u-1796502307013",
+      "role": "user",
+      "content": "now we're going to do",
+      "timestamp": "08:25 PM",
+      "commanderTitle": "Sir"
+    },
+    {
+      "id": "dir-u-1796502331892",
+      "role": "user",
+      "content": "tomorrow",
+      "timestamp": "08:25 PM",
+      "commanderTitle": "Madam"
+    },
+    {
+      "id": "dir-u-1796502340067",
+      "role": "user",
+      "content": "let me finish up with this feature",
+      "timestamp": "08:25 PM",
+      "commanderTitle": "Sir"
+    },
+    {
+      "id": "dir-u-1796502353231",
+      "role": "user",
+      "content": "I'm going forgive me I'm not going to go somewhere to charge",
+      "timestamp": "08:25 PM",
+      "commanderTitle": "Sir"
+    }
+  ],
+  "diagnostics": []
+}

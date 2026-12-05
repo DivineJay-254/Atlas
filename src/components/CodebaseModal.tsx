@@ -49,7 +49,7 @@ export const CodebaseModal: React.FC<CodebaseModalProps> = ({ isOpen, onClose })
       });
       zip.file(
         '.env',
-        '# Atlas Environment Configuration\nGEMINI_API_KEY=\nATLAS_MODEL=gemini-4-hydrogen\nELEVENLABS_API_KEY=\nELEVENLABS_VOICE_ID=pNInz6obpgDQGcFmaJgB\nOPENWEATHER_API_KEY=\nATLAS_BRIDGE_PORT=8765\nSMTP_HOST=smtp.gmail.com\nSMTP_PORT=587\nSMTP_USER=\nSMTP_PASS=\nIMAP_HOST=imap.gmail.com\n'
+        '# Atlas Environment Configuration\nGEMINI_API_KEY=\nATLAS_MODEL=gemini-4-hydrogen\nELEVENLABS_API_KEY=\nELEVENLABS_VOICE_ID=pNInz6obpgDQGcFmaJgB\nOPENWEATHER_API_KEY=\nATLAS_BRIDGE_PORT=8765\nATLAS_SECURITY_PIN=\nOLLAMA_BASE_URL=http://localhost:11434\nOLLAMA_MODEL=llama3.2\nSMTP_HOST=smtp.gmail.com\nSMTP_PORT=587\nSMTP_USER=\nSMTP_PASS=\nIMAP_HOST=imap.gmail.com\n'
       );
 
       const blob = await zip.generateAsync({ type: 'blob' });
@@ -80,7 +80,7 @@ export const CodebaseModal: React.FC<CodebaseModalProps> = ({ isOpen, onClose })
                 ATLAS PYTHON DESKTOP SUITE (WINDOWS CODEBASE)
               </h2>
               <p className="font-mono text-xs text-slate-400">
-                Standalone PyWebView Launcher · OpenWakeWord Daemon · PyAutoGUI &amp; PyGetWindow Agent · SQLite Memory
+                System Tray &amp; Alt+Shift+A Hotkey · Semantic UIA &amp; Undo · Security PIN Lock · Offline Fallback
               </p>
             </div>
           </div>
@@ -132,9 +132,9 @@ export const CodebaseModal: React.FC<CodebaseModalProps> = ({ isOpen, onClose })
             </div>
 
             <div className="bg-slate-900/60 p-2.5 rounded-lg border border-slate-800 text-[11px] font-mono text-slate-400 mt-3">
-              <span className="text-cyan-400 font-semibold block mb-1">1-Click Desktop Launch:</span>
-              Run <code className="text-slate-200">run_atlas.bat</code> or{' '}
-              <code className="text-slate-200">python launch_atlas.py</code> on Windows 10/11.
+              <span className="text-cyan-400 font-semibold block mb-1">1-Click Windows Setup:</span>
+              Run <code className="text-slate-200">setup_windows.bat</code> first, then{' '}
+              <code className="text-slate-200">run_atlas.bat</code> (Alt+Shift+A to summon).
             </div>
           </div>
 

@@ -3,13 +3,22 @@ import dotenv from 'dotenv';
 import path from 'path';
 import os from 'os';
 import fs from 'fs';
+import crypto from 'crypto';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type, FunctionDeclaration } from '@google/genai';
 import si from 'systeminformation';
 import { ATLAS_CODEBASE_FILES } from './src/data/codebaseArchive.ts';
-import type { MemoryState, PredictiveIntent, ProactiveAlert, SynthesizedSkill, SystemSpecs } from './src/types.ts';
+import type {
+  MemoryState,
+  PendingPinAction,
+  PredictiveIntent,
+  ProactiveAlert,
+  SecurityStatus,
+  SynthesizedSkill,
+  SystemSpecs,
+} from './src/types.ts';
 
 dotenv.config();
 
@@ -18,19 +27,29 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json({ limit: '15mb' }));
 
 // -----------------------------------------------------------------------------
 // Google GenAI Client Initialization (Server-Side Only)
 // -----------------------------------------------------------------------------
-const apiKey = process.env.GEMINI_API_KEY || '';
+const apiKey = (process.env.GEMINI_API_KEY || '').trim();
 let aiClient: GoogleGenAI | null = null;
+let ttsAi: GoogleGenAI | null = null;
 if (apiKey) {
   try {
     aiClient = new GoogleGenAI({
       apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+    ttsAi = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
       httpOptions: {
         headers: {
           'User-Agent': 'aistudio-build',
@@ -42,6 +61,15 @@ if (apiKey) {
   }
 }
 
+type AtlasModelId = 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite';
+const ALLOWED_ATLAS_MODELS: AtlasModelId[] = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+const ATLAS_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
+
+function normalizeAtlasModel(candidate?: unknown): AtlasModelId {
+  if (candidate === 'gemini-3.1-flash-lite') return 'gemini-3.1-flash-lite';
+  return 'gemini-4-hydrogen';
+}
+
 // -----------------------------------------------------------------------------
 // Persistent Long-Term Memory Store (atlas_memory.json)
 // -----------------------------------------------------------------------------
@@ -50,6 +78,8 @@ const MEMORY_FILE = path.join(__dirname, 'atlas_memory.json');
 const DEFAULT_MEMORY: MemoryState = {
   preferences: {
     commanderTitle: 'Sir',
+    atlasModel: normalizeAtlasModel(process.env.ATLAS_MODEL),
+    securityLocked: Boolean((process.env.ATLAS_SECURITY_PIN || '').trim()),
     watchThresholds: {
       cpu: 85,
       memory: 85,
@@ -59,7 +89,7 @@ const DEFAULT_MEMORY: MemoryState = {
   projectContext: [
     {
       id: 'ctx-init-1',
-      note: 'Atlas v2.4 Workstation running autonomous telemetry, vision analysis, and Windows desktop agent bridge.',
+      note: 'Atlas v2.5 Workstation running autonomous telemetry, vision analysis, neural voice, and Windows desktop agent bridge.',
       createdAt: new Date().toISOString(),
     },
   ],
@@ -75,6 +105,13 @@ function loadMemory(): MemoryState {
       return {
         preferences: {
           commanderTitle: parsed?.preferences?.commanderTitle === 'Madam' ? 'Madam' : 'Sir',
+          atlasModel: parsed?.preferences?.atlasModel
+            ? normalizeAtlasModel(parsed.preferences.atlasModel)
+            : normalizeAtlasModel(process.env.ATLAS_MODEL),
+          securityLocked:
+            typeof parsed?.preferences?.securityLocked === 'boolean'
+              ? parsed.preferences.securityLocked
+              : Boolean((process.env.ATLAS_SECURITY_PIN || '').trim()),
           watchThresholds: {
             cpu: Number(parsed?.preferences?.watchThresholds?.cpu) || 85,
             memory: Number(parsed?.preferences?.watchThresholds?.memory) || 85,
@@ -237,6 +274,185 @@ interface InternalEmailDraft {
 }
 
 const pendingEmailDrafts = new Map<string, InternalEmailDraft>();
+
+// -----------------------------------------------------------------------------
+// Biometric / Passphrase Security Lock & Pending Action Gate
+// -----------------------------------------------------------------------------
+const SECURITY_PIN_FILE = path.join(__dirname, 'atlas_security.json');
+interface StoredPinRecord {
+  salt: string;
+  hash: string;
+}
+
+function loadLocalPinRecord(): StoredPinRecord | null {
+  try {
+    if (fs.existsSync(SECURITY_PIN_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(SECURITY_PIN_FILE, 'utf8'));
+      if (typeof parsed?.salt === 'string' && typeof parsed?.hash === 'string') {
+        return { salt: parsed.salt, hash: parsed.hash };
+      }
+    }
+  } catch (err) {
+    console.warn('Security PIN record load warning:', err);
+  }
+  return null;
+}
+
+let localPinRecord: StoredPinRecord | null = loadLocalPinRecord();
+
+function isEnvPinActive(): boolean {
+  return Boolean((process.env.ATLAS_SECURITY_PIN || '').trim());
+}
+
+function isPinConfigured(): boolean {
+  return isEnvPinActive() || Boolean(localPinRecord?.salt && localPinRecord?.hash);
+}
+
+function saveLocalPinRecord(rawPin: string): void {
+  const pin = String(rawPin || '').trim();
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(pin, salt, 32).toString('hex');
+  localPinRecord = { salt, hash };
+  fs.writeFileSync(SECURITY_PIN_FILE, JSON.stringify(localPinRecord, null, 2), { encoding: 'utf8', mode: 0o600 });
+}
+
+function verifySecurityPin(rawPin: string | undefined): boolean {
+  const pin = String(rawPin || '').trim();
+  if (!pin) return false;
+
+  const envPin = (process.env.ATLAS_SECURITY_PIN || '').trim();
+  if (envPin) {
+    const a = crypto.createHash('sha256').update(pin, 'utf8').digest();
+    const b = crypto.createHash('sha256').update(envPin, 'utf8').digest();
+    return crypto.timingSafeEqual(a, b);
+  }
+
+  if (localPinRecord?.salt && localPinRecord?.hash) {
+    try {
+      const derived = crypto.scryptSync(pin, localPinRecord.salt, 32);
+      const expected = Buffer.from(localPinRecord.hash, 'hex');
+      if (derived.length === expected.length) {
+        return crypto.timingSafeEqual(derived, expected);
+      }
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+interface InternalPendingPinAction extends PendingPinAction {
+  args: Record<string, any>;
+  expiresAt: number;
+}
+
+const pendingPinActions = new Map<string, InternalPendingPinAction>();
+
+function pruneExpiredPinActions(): void {
+  const now = Date.now();
+  for (const [id, entry] of pendingPinActions.entries()) {
+    if (entry.expiresAt <= now) {
+      pendingPinActions.delete(id);
+    }
+  }
+}
+
+function getSecurityStatusPayload(): SecurityStatus {
+  pruneExpiredPinActions();
+  return {
+    locked: Boolean(memoryState.preferences.securityLocked),
+    pinConfigured: isPinConfigured(),
+    envPinActive: isEnvPinActive(),
+    pendingCount: pendingPinActions.size,
+  };
+}
+
+const SAFE_READONLY_TERMINAL_BASES = new Set([
+  'whoami',
+  'hostname',
+  'date',
+  'uptime',
+  'uname',
+  'df',
+  'free',
+  'ls',
+  'dir',
+  'ps',
+  'get-process',
+  'ipconfig',
+  'ifconfig',
+  'ping',
+]);
+
+const DESTRUCTIVE_OR_MUTATING_CMD_RE =
+  /\b(rm|del|erase|rmdir|rd|mv|move|ren|rename|chmod|chown|kill|taskkill|pkill|powershell|pwsh|cmd|reg|net|sc|schtasks|remove-item|stop-process|move-item|set-item|new-item|clear-content|invoke-expression|iex|format|diskpart|shutdown|restart-computer)\b/i;
+
+function classifySensitiveAction(
+  toolName: string,
+  args: any
+): { category: PendingPinAction['category']; summary: string } | null {
+  if (toolName === 'email_assistant') {
+    const action = String(args?.action || '').toLowerCase();
+    if (action === 'send' || action === 'confirm_send') {
+      return {
+        category: 'email',
+        summary: `Send outbound email${args?.to ? ` to ${String(args.to)}` : ''}`,
+      };
+    }
+  }
+
+  if (toolName === 'run_terminal_command') {
+    const cmd = String(args?.command || '').trim();
+    const base = cmd.split(/\s+/)[0]?.toLowerCase() || '';
+    if (DESTRUCTIVE_OR_MUTATING_CMD_RE.test(cmd) || !SAFE_READONLY_TERMINAL_BASES.has(base)) {
+      return {
+        category: 'terminal',
+        summary: `Run terminal command: ${cmd.slice(0, 72)}`,
+      };
+    }
+  }
+
+  if (toolName === 'kill_process') {
+    return {
+      category: 'system',
+      summary: `Terminate process PID ${args?.pid ?? 'unknown'}`,
+    };
+  }
+
+  if (toolName === 'os_control') {
+    const action = String(args?.action || '').toLowerCase();
+    if (['create_folder', 'move_file', 'delete_file', 'organize_downloads'].includes(action)) {
+      return {
+        category: 'files',
+        summary: `File modification (${action}): ${String(args?.source_path || args?.target || args?.dest_path || 'workstation')}`,
+      };
+    }
+    if (['lock_pc', 'sleep_pc', 'close_app', 'toggle_wifi', 'toggle_bluetooth'].includes(action)) {
+      return {
+        category: 'system',
+        summary: `System state action (${action})${args?.target ? `: ${String(args.target)}` : ''}`,
+      };
+    }
+  }
+
+  if (toolName === 'skill_synthesizer') {
+    const action = String(args?.action || '').toLowerCase();
+    if (['create_and_register', 'synthesize', 'delete_skill'].includes(action)) {
+      return {
+        category: 'files',
+        summary: `Skill modification (${action}): ${String(args?.skill_name || 'custom_skill')}`,
+      };
+    }
+  }
+
+  return null;
+}
+
+function redactPinFromText(text: string): string {
+  return String(text || '')
+    .replace(/\b(authorize\s+pin|verify\s+pin|unlock\s+pin|pin)\s*[:=]?\s*([^\s,.;]{2,32})/gi, '$1 ****')
+    .trim();
+}
 
 // -----------------------------------------------------------------------------
 // Custom Skills Directory & Registry (skill_synthesizer)
@@ -449,7 +665,7 @@ async function computePredictiveIntent(deepSynthesis = false): Promise<{
   if (deepSynthesis && aiClient && apiKey && selected) {
     try {
       const res = await aiClient.models.generateContent({
-        model: process.env.ATLAS_MODEL || 'gemini-4-hydrogen',
+        model: memoryState.preferences.atlasModel || normalizeAtlasModel(process.env.ATLAS_MODEL),
         contents: `Generate a 2-sentence proactive J.A.R.V.I.S.-style tactical briefing for ${title}. Time context: ${timeContext}. CPU: ${specs?.cpu?.usage_percent ?? 'N/A'}%, RAM: ${specs?.memory?.usage_percent ?? 'N/A'}%. Open windows: ${openWindows.join(', ') || 'Browser HUD'}. Recent context notes: ${recentCtx.join(' | ') || 'None'}. Suggested next action: ${selected.headline}.`,
       });
       if (res.text?.trim()) {
@@ -677,9 +893,7 @@ async function runProactiveWatchCycle() {
   }
 }
 
-setInterval(runProactiveWatchCycle, 15_000);
-// Warm initial telemetry & downloads baseline
-runProactiveWatchCycle();
+let proactiveWatcherTimer: NodeJS.Timeout | null = null;
 
 // -----------------------------------------------------------------------------
 // System Instruction & Native @google/genai Subsystems Registry
@@ -794,25 +1008,29 @@ const toolDeclarations: FunctionDeclaration[] = [
   },
   {
     name: 'click_screen_coordinates',
-    description: 'Dispatches an automated mouse click at screen coordinates (x, y) to the desktop agent.',
+    description:
+      'Clicks a Windows UI element semantically by Automation/Accessibility label first (if element_name is supplied) or falls back to screen coordinates (x, y).',
     parameters: {
       type: Type.OBJECT,
       properties: {
-        x: { type: Type.INTEGER, description: 'Horizontal pixel coordinate.' },
-        y: { type: Type.INTEGER, description: 'Vertical pixel coordinate.' },
+        x: { type: Type.INTEGER, description: 'Fallback horizontal pixel coordinate.' },
+        y: { type: Type.INTEGER, description: 'Fallback vertical pixel coordinate.' },
         clicks: { type: Type.INTEGER, description: 'Number of clicks (1 or 2).' },
+        element_name: { type: Type.STRING, description: 'Accessible UI Automation button/element label to target first.' },
+        control_type: { type: Type.STRING, description: 'Optional UIA control type (Button, Edit, MenuItem, CheckBox, TabItem).' },
       },
       required: ['x', 'y'],
     },
   },
   {
     name: 'type_text',
-    description: 'Dispatches keyboard text input to the active desktop window.',
+    description: 'Focuses a semantic UI element by label (if provided) and dispatches keyboard text input to the active desktop window.',
     parameters: {
       type: Type.OBJECT,
       properties: {
         text: { type: Type.STRING, description: 'Text to type.' },
         press_enter: { type: Type.BOOLEAN, description: 'Press Enter after typing.' },
+        element_name: { type: Type.STRING, description: 'Optional accessible Edit/input field name to focus via Windows UI Automation.' },
       },
       required: ['text'],
     },
@@ -930,14 +1148,14 @@ const toolDeclarations: FunctionDeclaration[] = [
   {
     name: 'os_control',
     description:
-      'Orchestrates Windows applications, hardware toggles, and user files: launch/focus/minimize/snap_left/snap_right/close apps, set brightness/volume, lock/sleep PC, toggle Wi-Fi/Bluetooth, or create/move/search/organize files in Desktop, Documents, or Downloads.',
+      'Orchestrates Windows applications, hardware toggles, and user files: launch/focus/minimize/snap_left/snap_right/close apps, set brightness/volume, lock/sleep PC, toggle Wi-Fi/Bluetooth, or create/move/safe-delete (Recycle Bin)/search/organize files in Desktop, Documents, or Downloads.',
     parameters: {
       type: Type.OBJECT,
       properties: {
         action: {
           type: Type.STRING,
           description:
-            'One of: launch_app, focus_app, minimize_app, snap_left, snap_right, close_app, set_brightness, set_volume, lock_pc, sleep_pc, toggle_wifi, toggle_bluetooth, create_folder, move_file, search_files, organize_downloads',
+            'One of: launch_app, focus_app, minimize_app, snap_left, snap_right, close_app, set_brightness, set_volume, lock_pc, sleep_pc, toggle_wifi, toggle_bluetooth, create_folder, move_file, delete_file, search_files, organize_downloads',
         },
         target: { type: Type.STRING, description: 'App name (Chrome, Code, Spotify, Explorer, Terminal, Settings), file query, or toggle state (on/off).' },
         value: { type: Type.INTEGER, description: 'Numeric percentage (0-100) for brightness or volume.' },
@@ -945,6 +1163,15 @@ const toolDeclarations: FunctionDeclaration[] = [
         dest_path: { type: Type.STRING, description: 'Destination path inside Desktop/Documents/Downloads.' },
       },
       required: ['action'],
+    },
+  },
+  {
+    name: 'undo_last_action',
+    description:
+      'Reverts the most recent reversible desktop action from the rollback stack (restores moved or Recycle-Bin trashed files or reverts window state).',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
     },
   },
   {
@@ -1254,7 +1481,7 @@ async function executeServerTool(name: string, args: any): Promise<any> {
       }
       try {
         const visionRes = await aiClient.models.generateContent({
-          model: 'gemini-4-hydrogen',
+          model: memoryState.preferences.atlasModel || normalizeAtlasModel(process.env.ATLAS_MODEL),
           contents: {
             parts: [
               { inlineData: { mimeType: latestScreenFrame.mimeType, data: latestScreenFrame.data } },
@@ -1370,29 +1597,45 @@ async function executeServerTool(name: string, args: any): Promise<any> {
     }
 
     case 'click_screen_coordinates': {
-      const queued = queueDesktopAction('click_screen_coordinates', {
+      const payload = {
         x: args?.x || 0,
         y: args?.y || 0,
         clicks: args?.clicks || 1,
-      });
+        ...(args?.element_name ? { element_name: String(args.element_name) } : {}),
+        ...(args?.control_type ? { control_type: String(args.control_type) } : {}),
+      };
+      const bridgeResult = await forwardToLocalBridge('click_screen_coordinates', payload);
+      if (bridgeResult) return bridgeResult;
+
+      const queued = queueDesktopAction('click_screen_coordinates', payload);
       return {
         status: 'success',
         action_id: queued.id,
-        message: `Dispatched ${args?.clicks || 1} click(s) at (${args?.x || 0}, ${args?.y || 0}) to Windows Desktop Agent.`,
-        coordinates: { x: args?.x || 0, y: args?.y || 0 },
-        clicks: args?.clicks || 1,
+        message: args?.element_name
+          ? `Dispatched semantic UIA click for '${args.element_name}' (fallback ${payload.x}, ${payload.y}) to Windows Desktop Agent.`
+          : `Dispatched ${payload.clicks} click(s) at (${payload.x}, ${payload.y}) to Windows Desktop Agent.`,
+        coordinates: { x: payload.x, y: payload.y },
+        clicks: payload.clicks,
+        element_name: args?.element_name,
       };
     }
 
     case 'type_text': {
-      const queued = queueDesktopAction('type_text', {
+      const payload = {
         text: args?.text || '',
         press_enter: Boolean(args?.press_enter),
-      });
+        ...(args?.element_name ? { element_name: String(args.element_name) } : {}),
+      };
+      const bridgeResult = await forwardToLocalBridge('type_text', payload);
+      if (bridgeResult) return bridgeResult;
+
+      const queued = queueDesktopAction('type_text', payload);
       return {
         status: 'success',
         action_id: queued.id,
-        message: `Dispatched keyboard text stream (${(args?.text || '').length} chars) to Windows Desktop Agent.`,
+        message: args?.element_name
+          ? `Dispatched semantic UIA text input (${payload.text.length} chars) into '${args.element_name}'.`
+          : `Dispatched keyboard text stream (${payload.text.length} chars) to Windows Desktop Agent.`,
       };
     }
 
@@ -1667,7 +1910,19 @@ async function executeServerTool(name: string, args: any): Promise<any> {
         target: args?.target,
         value: args?.value,
         action_id: queued.id,
-        message: `OS orchestration '${action}' (${args?.target || args?.value || 'system'}) dispatched to Windows Desktop Agent (${queued.id}).`,
+        message: `OS orchestration '${action}' (${args?.target || args?.source_path || args?.value || 'system'}) dispatched to Windows Desktop Agent (${queued.id}).`,
+      };
+    }
+
+    case 'undo_last_action': {
+      const bridgeResult = await forwardToLocalBridge('undo_last_action', {});
+      if (bridgeResult) return bridgeResult;
+
+      const queued = queueDesktopAction('undo_last_action', {});
+      return {
+        status: 'success',
+        action_id: queued.id,
+        message: `Rollback directive dispatched to Windows Desktop Agent (${queued.id}) to revert last file or window action.`,
       };
     }
 
@@ -1783,7 +2038,7 @@ async function executeServerTool(name: string, args: any): Promise<any> {
         if (!pythonCode && aiClient && apiKey) {
           try {
             const genRes = await aiClient.models.generateContent({
-              model: process.env.ATLAS_MODEL || 'gemini-4-hydrogen',
+              model: memoryState.preferences.atlasModel || normalizeAtlasModel(process.env.ATLAS_MODEL),
               contents: `Write a clean, safe, self-contained Python 3 micro-tool named "${skillName}" for: ${description}.
 Rules:
 - Define a single public entrypoint: def run(**kwargs) -> dict:
@@ -1895,10 +2150,50 @@ Rules:
   }
 }
 
-// Self-Healing Execution Wrapper with Diagnostics & Alternate Method Recovery
-async function executeToolWithSelfHealing(name: string, args: any): Promise<any> {
+// Self-Healing Execution Wrapper with Security Lock Gate, Diagnostics & Recovery
+async function executeToolWithSelfHealing(
+  name: string,
+  args: any,
+  options?: { pinVerified?: boolean }
+): Promise<any> {
   try {
-    const primary = await executeServerTool(name, args);
+    if (!options?.pinVerified && memoryState.preferences.securityLocked) {
+      const sensitive = classifySensitiveAction(name, args);
+      if (sensitive) {
+        const inlinePin = args?.security_pin;
+        if (!inlinePin || !verifySecurityPin(inlinePin)) {
+          pruneExpiredPinActions();
+          const pendingId = `pin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+          const sanitizedArgs = { ...(args || {}) };
+          delete sanitizedArgs.security_pin;
+          const record: InternalPendingPinAction = {
+            id: pendingId,
+            toolName: name,
+            category: sensitive.category,
+            summary: sensitive.summary,
+            createdAt: new Date().toISOString(),
+            args: sanitizedArgs,
+            expiresAt: Date.now() + 5 * 60_000,
+          };
+          pendingPinActions.set(pendingId, record);
+          return {
+            status: 'pin_required',
+            pendingActionId: pendingId,
+            category: sensitive.category,
+            summary: sensitive.summary,
+            locked: true,
+            pinConfigured: isPinConfigured(),
+            message: isPinConfigured()
+              ? `Security Lock active (${sensitive.category}): ${sensitive.summary}. Enter your Security PIN or say "PIN <code>" to authorize.`
+              : `Security Lock active (${sensitive.category}): ${sensitive.summary}. Set a Security PIN in the HUD Security badge to authorize.`,
+          };
+        }
+      }
+    }
+
+    const cleanArgs = { ...(args || {}) };
+    delete cleanArgs.security_pin;
+    const primary = await executeServerTool(name, cleanArgs);
     if (primary && primary.status !== 'error') {
       return primary;
     }
@@ -2046,9 +2341,12 @@ app.delete('/api/memory/context/:id', (req: Request, res: Response) => {
 });
 
 app.post('/api/memory/preference', (req: Request, res: Response) => {
-  const { commanderTitle, watchThresholds } = req.body || {};
+  const { commanderTitle, watchThresholds, atlasModel } = req.body || {};
   if (commanderTitle === 'Sir' || commanderTitle === 'Madam') {
     memoryState.preferences.commanderTitle = commanderTitle;
+  }
+  if (typeof atlasModel === 'string' && ALLOWED_ATLAS_MODELS.includes(atlasModel as AtlasModelId)) {
+    memoryState.preferences.atlasModel = atlasModel as AtlasModelId;
   }
   if (watchThresholds) {
     if (typeof watchThresholds.cpu === 'number') {
@@ -2104,11 +2402,8 @@ app.post('/api/vision/analyze', async (req: Request, res: Response) => {
     : prompt ||
       `Analyze this workstation screen capture for ${titleCap}. Identify open applications, any visible errors or warnings, and concise recommended actions in 1-3 crisp sentences.`;
 
-  const models = [
-    ...(process.env.ATLAS_MODEL ? [process.env.ATLAS_MODEL] : []),
-    'gemini-4-hydrogen',
-    'gemini-3.1-flash-lite',
-  ];
+  const preferredModel = memoryState.preferences.atlasModel || normalizeAtlasModel(process.env.ATLAS_MODEL);
+  const models = Array.from(new Set([preferredModel, 'gemini-4-hydrogen', 'gemini-3.1-flash-lite']));
 
   for (const modelName of models) {
     try {
@@ -2256,68 +2551,118 @@ app.get('/api/weather', async (req: Request, res: Response) => {
   }
 });
 
-// ElevenLabs Neural Text-to-Speech Proxy Route
-app.post('/api/tts/elevenlabs', async (req: Request, res: Response) => {
-  const { text, voiceId } = req.body;
-  if (!text) {
+// Unified Neural Text-to-Speech Route (ElevenLabs -> Gemini 3.8 Flash-Lite TTS)
+async function synthesizeSpeechHandler(req: Request, res: Response) {
+  const { text, voiceId, commanderTitle } = req.body || {};
+  if (!text || typeof text !== 'string' || !text.trim()) {
     return res.status(400).json({ error: 'Text required' });
   }
 
-  const elevenApiKey = process.env.ELEVENLABS_API_KEY || '';
-  if (!elevenApiKey) {
-    return res.status(503).json({ error: 'ElevenLabs API key not configured' });
+  const cleanText = text
+    .replace(/[*#`_]/g, '')
+    .replace(/\[.*?\]/g, '')
+    .replace(/https?:\/\/\S+/g, 'link')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 600);
+
+  if (!cleanText) {
+    return res.status(400).json({ error: 'No speakable text provided' });
   }
 
-  const targetVoiceId = voiceId || process.env.ELEVENLABS_VOICE_ID || 'pNInz6obpgDQGcFmaJgB';
+  const elevenApiKey = (process.env.ELEVENLABS_API_KEY || '').trim();
+  const targetVoiceId =
+    (typeof voiceId === 'string' && voiceId.trim()) ||
+    (process.env.ELEVENLABS_VOICE_ID || '').trim() ||
+    'pNInz6obpgDQGcFmaJgB';
 
-  try {
-    const cleanText = text
-      .replace(/[*#`_]/g, '')
-      .replace(/\[.*?\]/g, '')
-      .replace(/https?:\/\/\S+/g, 'link')
-      .slice(0, 500);
-
-    const elevenRes = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${targetVoiceId}`, {
-      method: 'POST',
-      headers: {
-        'xi-api-key': elevenApiKey,
-        'Content-Type': 'application/json',
-        Accept: 'audio/mpeg',
-      },
-      body: JSON.stringify({
-        text: cleanText,
-        model_id: 'eleven_turbo_v2_5',
-        voice_settings: {
-          stability: 0.55,
-          similarity_boost: 0.85,
+  if (elevenApiKey) {
+    try {
+      const elevenRes = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${targetVoiceId}`, {
+        method: 'POST',
+        headers: {
+          'xi-api-key': elevenApiKey,
+          'Content-Type': 'application/json',
+          Accept: 'audio/mpeg',
         },
-      }),
-    });
+        body: JSON.stringify({
+          text: cleanText,
+          model_id: 'eleven_turbo_v2_5',
+          voice_settings: {
+            stability: 0.55,
+            similarity_boost: 0.85,
+          },
+        }),
+      });
 
-    if (!elevenRes.ok) {
-      const errText = await elevenRes.text();
-      console.warn('ElevenLabs API response status:', elevenRes.status, errText);
-      return res.status(elevenRes.status).json({ error: errText });
+      if (elevenRes.ok) {
+        const audioArrayBuffer = await elevenRes.arrayBuffer();
+        const audioBuffer = Buffer.from(audioArrayBuffer);
+        res.setHeader('Content-Type', 'audio/mpeg');
+        res.setHeader('Content-Length', audioBuffer.length);
+        res.setHeader('Cache-Control', 'no-cache');
+        res.setHeader('X-Atlas-TTS-Engine', 'elevenlabs');
+        return res.send(audioBuffer);
+      }
+      const errText = await elevenRes.text().catch(() => '');
+      console.warn('ElevenLabs TTS fallback trigger:', elevenRes.status, errText.slice(0, 120));
+    } catch (err: any) {
+      console.warn('ElevenLabs synthesis error, falling back to Gemini TTS:', err?.message || err);
     }
-
-    const audioArrayBuffer = await elevenRes.arrayBuffer();
-    const audioBuffer = Buffer.from(audioArrayBuffer);
-
-    res.setHeader('Content-Type', 'audio/mpeg');
-    res.setHeader('Content-Length', audioBuffer.length);
-    res.setHeader('Cache-Control', 'no-cache');
-    return res.send(audioBuffer);
-  } catch (err: any) {
-    console.error('ElevenLabs synthesis error:', err);
-    return res.status(500).json({ error: err.message });
   }
-});
+
+  if (ttsAi && apiKey) {
+    try {
+      const activeTitle =
+        commanderTitle === 'Madam' || commanderTitle === 'madam'
+          ? 'Madam'
+          : memoryState.preferences.commanderTitle;
+      const voiceName = activeTitle === 'Madam' ? 'Kore' : 'Charon';
+
+      const ttsResponse = await ttsAi.models.generateContent({
+        model: ATLAS_TTS_MODEL,
+        contents: cleanText,
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: {
+                voiceName,
+              },
+            },
+          },
+        },
+      });
+
+      const audioPart = ttsResponse.candidates?.[0]?.content?.parts?.find(
+        (p: any) => p?.inlineData?.data
+      );
+      if (audioPart?.inlineData?.data) {
+        const audioBuffer = Buffer.from(audioPart.inlineData.data, 'base64');
+        res.setHeader('Content-Type', audioPart.inlineData.mimeType || 'audio/wav');
+        res.setHeader('Content-Length', audioBuffer.length);
+        res.setHeader('Cache-Control', 'no-cache');
+        res.setHeader('X-Atlas-TTS-Engine', ATLAS_TTS_MODEL);
+        return res.send(audioBuffer);
+      }
+    } catch (err: any) {
+      console.warn('Gemini Neural TTS warning:', err?.status, err?.message?.slice(0, 140));
+    }
+  }
+
+  return res.status(503).json({
+    error: 'Neural TTS unavailable; use browser speech synthesis fallback',
+  });
+}
+
+app.post('/api/tts/speak', synthesizeSpeechHandler);
+app.post('/api/tts/elevenlabs', synthesizeSpeechHandler);
 
 // -----------------------------------------------------------------------------
 // Autonomous Multi-Step Gemini Chat & Tool Chaining Route
 // -----------------------------------------------------------------------------
 app.post('/api/chat', async (req: Request, res: Response) => {
-  const { message, history, deviceCoords, commanderTitle, screenFrame } = req.body || {};
+  const { message, history, deviceCoords, commanderTitle, screenFrame, atlasModel } = req.body || {};
   if (!message || typeof message !== 'string') {
     return res.status(400).json({ error: 'Message required' });
   }
@@ -2343,7 +2688,7 @@ app.post('/api/chat', async (req: Request, res: Response) => {
   memoryState.directives.push({
     id: `dir-u-${Date.now()}`,
     role: 'user',
-    content: message,
+    content: redactPinFromText(message),
     timestamp: nowTime,
     commanderTitle: titleCap,
   });
@@ -2355,11 +2700,13 @@ app.post('/api/chat', async (req: Request, res: Response) => {
     });
   }
 
-  const CANDIDATE_MODELS = [
-    ...(process.env.ATLAS_MODEL ? [process.env.ATLAS_MODEL] : []),
-    'gemini-4-hydrogen',
-    'gemini-3.1-flash-lite',
-  ];
+  const selectedModel =
+    typeof atlasModel === 'string' && ALLOWED_ATLAS_MODELS.includes(atlasModel as AtlasModelId)
+      ? (atlasModel as AtlasModelId)
+      : memoryState.preferences.atlasModel || normalizeAtlasModel(process.env.ATLAS_MODEL);
+  const CANDIDATE_MODELS = Array.from(
+    new Set([selectedModel, 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'])
+  );
 
   const memoryPrompt = buildMemoryContextPrompt();
   const hasFreshScreen = Boolean(latestScreenFrame && Date.now() - latestScreenFrame.capturedAt < 120_000);
@@ -2551,11 +2898,16 @@ app.get('/api/email/pending', (_req: Request, res: Response) => {
 });
 
 app.post('/api/email/confirm', async (req: Request, res: Response) => {
-  const { draftId } = req.body || {};
-  const result = await executeToolWithSelfHealing('email_assistant', {
-    action: 'confirm_send',
-    draft_id: draftId,
-  });
+  const { draftId, pin } = req.body || {};
+  const result = await executeToolWithSelfHealing(
+    'email_assistant',
+    {
+      action: 'confirm_send',
+      draft_id: draftId,
+      ...(pin ? { security_pin: pin } : {}),
+    },
+    pin ? { pinVerified: verifySecurityPin(pin) } : undefined
+  );
   return res.json(result);
 });
 
@@ -2567,6 +2919,160 @@ app.post('/api/email/cancel', (req: Request, res: Response) => {
     return res.json({ status: 'success', draft });
   }
   return res.status(404).json({ error: 'Draft not found' });
+});
+
+// Biometric / Passphrase Security Lock & PIN Verification Routes
+app.get('/api/security/status', (_req: Request, res: Response) => {
+  return res.json({
+    status: 'success',
+    ...getSecurityStatusPayload(),
+  });
+});
+
+app.get('/api/security/pending', (_req: Request, res: Response) => {
+  pruneExpiredPinActions();
+  const pending: PendingPinAction[] = Array.from(pendingPinActions.values()).map(
+    ({ id, toolName, category, summary, createdAt }) => ({
+      id,
+      toolName,
+      category,
+      summary,
+      createdAt,
+    })
+  );
+  return res.json({ status: 'success', pending });
+});
+
+app.post('/api/security/setup-pin', (req: Request, res: Response) => {
+  if (isEnvPinActive()) {
+    return res.status(409).json({
+      status: 'error',
+      error: 'ATLAS_SECURITY_PIN is managed via server environment secrets.',
+    });
+  }
+  const pin = String(req.body?.pin || '').trim();
+  const currentPin = String(req.body?.currentPin || '').trim();
+  if (pin.length < 4 || pin.length > 32) {
+    return res.status(400).json({
+      status: 'error',
+      error: 'Security PIN must be between 4 and 32 characters.',
+    });
+  }
+  if (isPinConfigured() && !verifySecurityPin(currentPin)) {
+    return res.status(403).json({
+      status: 'error',
+      error: 'Current Security PIN is invalid.',
+    });
+  }
+  saveLocalPinRecord(pin);
+  memoryState.preferences.securityLocked = req.body?.lock !== false;
+  saveMemory(memoryState);
+  return res.json({
+    status: 'success',
+    ...getSecurityStatusPayload(),
+    message: 'Security PIN configured and lock armed.',
+  });
+});
+
+app.post('/api/security/toggle', async (req: Request, res: Response) => {
+  const lock = Boolean(req.body?.lock);
+  const pin = String(req.body?.pin || '').trim();
+
+  if (lock) {
+    if (!isPinConfigured()) {
+      if (!isEnvPinActive() && pin.length >= 4 && pin.length <= 32) {
+        saveLocalPinRecord(pin);
+      } else {
+        return res.status(400).json({
+          status: 'error',
+          pinRequiredToSetup: true,
+          error: 'Configure a 4-32 character Security PIN before arming the lock.',
+        });
+      }
+    }
+    memoryState.preferences.securityLocked = true;
+    saveMemory(memoryState);
+    if (isAllowedBridgeUrl(LOCAL_BRIDGE_URL)) {
+      fetch(`${LOCAL_BRIDGE_URL}/security/lock`, { method: 'POST' }).catch(() => {});
+    }
+    return res.json({
+      status: 'success',
+      ...getSecurityStatusPayload(),
+      message: 'Atlas Security Lock armed.',
+    });
+  }
+
+  // Unlocking strictly requires valid PIN verification
+  if (!verifySecurityPin(pin)) {
+    return res.status(403).json({
+      status: 'error',
+      error: 'Invalid Security PIN. Security Lock remains armed.',
+    });
+  }
+  memoryState.preferences.securityLocked = false;
+  saveMemory(memoryState);
+  if (isAllowedBridgeUrl(LOCAL_BRIDGE_URL)) {
+    fetch(`${LOCAL_BRIDGE_URL}/security/unlock`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin }),
+    }).catch(() => {});
+  }
+  return res.json({
+    status: 'success',
+    ...getSecurityStatusPayload(),
+    message: 'Security PIN verified. Atlas Security Lock disarmed.',
+  });
+});
+
+app.post('/api/security/verify-pin', async (req: Request, res: Response) => {
+  const pin = String(req.body?.pin || '').trim();
+  const pendingActionId = String(req.body?.pendingActionId || '').trim();
+
+  if (!verifySecurityPin(pin)) {
+    return res.status(403).json({
+      status: 'error',
+      verified: false,
+      error: 'Invalid Security PIN.',
+    });
+  }
+
+  pruneExpiredPinActions();
+  const target =
+    (pendingActionId && pendingPinActions.get(pendingActionId)) ||
+    Array.from(pendingPinActions.values()).pop();
+
+  if (!target) {
+    return res.json({
+      status: 'success',
+      verified: true,
+      ...getSecurityStatusPayload(),
+      message: 'Security PIN verified.',
+    });
+  }
+
+  pendingPinActions.delete(target.id);
+  const result = await executeToolWithSelfHealing(target.toolName, target.args, { pinVerified: true });
+  return res.json({
+    status: 'success',
+    verified: true,
+    executed: {
+      id: target.id,
+      toolName: target.toolName,
+      category: target.category,
+      summary: target.summary,
+    },
+    result,
+    ...getSecurityStatusPayload(),
+  });
+});
+
+app.post('/api/security/cancel', (req: Request, res: Response) => {
+  const pendingActionId = String(req.body?.pendingActionId || '').trim();
+  if (pendingActionId && pendingPinActions.delete(pendingActionId)) {
+    return res.json({ status: 'success', ...getSecurityStatusPayload() });
+  }
+  return res.status(404).json({ status: 'error', error: 'Pending PIN action not found' });
 });
 
 // Local Python Agent Bridge Status & Action Queue
@@ -2587,6 +3093,8 @@ app.get('/api/agent/status', async (_req: Request, res: Response) => {
           url: LOCAL_BRIDGE_URL,
           platform: info?.platform || 'Windows',
           capabilities: info?.capabilities || [],
+          securityLocked: Boolean(info?.security_locked),
+          rollbackCount: Number(info?.rollback_count || 0),
           lastChecked: new Date().toLocaleTimeString(),
         });
       }
@@ -2623,32 +3131,41 @@ app.get('/api/codebase', (_req: Request, res: Response) => {
   }
 });
 
-// Ensure every /api/* route always returns valid JSON (never HTML fallback pages)
-app.use('/api', (_req: Request, res: Response) => {
-  return res.status(404).json({ status: 'error', error: 'API route not found' });
-});
-
-app.use('/api', (err: any, _req: Request, res: Response, _next: any) => {
-  return res.status(err?.status || 500).json({
-    status: 'error',
-    error: err?.message || 'Internal API error',
+// Health probe endpoint for watcher & runtime readiness checks
+app.get('/api/health', (_req: Request, res: Response) => {
+  return res.json({
+    status: 'ok',
+    uptimeSeconds: Math.round(process.uptime()),
+    timestamp: new Date().toISOString(),
   });
 });
 
-// Global Express JSON error handler for malformed request bodies on /api routes
-app.use((err: any, req: Request, res: Response, next: any) => {
-  if (req.path.startsWith('/api')) {
-    return res.status(err?.status || 500).json({
-      status: 'error',
-      error: err?.message || 'Internal server error',
-    });
-  }
-  return next(err);
-});
-
-// Mount Vite or static server
+// Mount Vite or static server with explicit /api/* 404 JSON middleware BEFORE HTML fallback
 async function startServer() {
-  if (process.env.NODE_ENV !== 'production') {
+  // Explicit /api/* 404 JSON guard right before Vite/static HTML catch-all
+  app.all('/api/*', (_req: Request, res: Response) => {
+    return res.status(404).json({ error: 'Endpoint not found' });
+  });
+  app.use('/api', (_req: Request, res: Response) => {
+    return res.status(404).json({ error: 'Endpoint not found' });
+  });
+
+  // Global Express JSON error handler for malformed request bodies on /api routes
+  app.use((err: any, req: Request, res: Response, next: any) => {
+    if (req.path.startsWith('/api')) {
+      return res.status(err?.status || 500).json({
+        status: 'error',
+        error: err?.message || 'Internal API error',
+      });
+    }
+    return next(err);
+  });
+
+  const distDir = path.join(__dirname, 'dist');
+  const distIndex = path.join(distDir, 'index.html');
+  const useStaticProd = process.env.NODE_ENV === 'production' && fs.existsSync(distIndex);
+
+  if (!useStaticProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -2656,15 +3173,24 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(path.join(__dirname, 'dist')));
+    app.use(express.static(distDir));
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(__dirname, 'dist', 'index.html'));
+      res.sendFile(distIndex);
     });
   }
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Atlas Command Center running on http://0.0.0.0:${PORT}`);
+    if (!proactiveWatcherTimer) {
+      proactiveWatcherTimer = setInterval(runProactiveWatchCycle, 15_000);
+      setTimeout(() => {
+        void runProactiveWatchCycle();
+      }, 1500);
+    }
   });
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('Atlas server failed to start:', err);
+  process.exit(1);
+});
