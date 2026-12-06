@@ -24,11 +24,12 @@ import {
 } from './src/services/osControl.ts';
 import type {
   BridgeHandshakePayload,
+  DailyReflection,
+  LearnedFact,
+  LearningCategory,
   MemoryState,
-  PendingPinAction,
   PredictiveIntent,
   ProactiveAlert,
-  SecurityStatus,
   SynthesizedSkill,
   SystemSpecs,
 } from './src/types.ts';
@@ -88,11 +89,18 @@ function normalizeAtlasModel(candidate?: unknown): AtlasModelId {
 // -----------------------------------------------------------------------------
 const MEMORY_FILE = path.join(__dirname, 'atlas_memory.json');
 
+function getLocalDateKey(d = new Date()): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 const DEFAULT_MEMORY: MemoryState = {
   preferences: {
     commanderTitle: 'Sir',
     atlasModel: normalizeAtlasModel(process.env.ATLAS_MODEL),
-    securityLocked: Boolean((process.env.ATLAS_SECURITY_PIN || '').trim()),
+    autoLearningEnabled: true,
     watchThresholds: {
       cpu: 85,
       memory: 85,
@@ -108,6 +116,14 @@ const DEFAULT_MEMORY: MemoryState = {
   ],
   directives: [],
   diagnostics: [],
+  learnedFacts: [],
+  dailyReflections: [],
+  learningStats: {
+    totalLearnedFacts: 0,
+    streakDays: 0,
+    lastLearnedDate: null,
+    lastConsolidatedAt: null,
+  },
 };
 
 function loadMemory(): MemoryState {
@@ -115,16 +131,17 @@ function loadMemory(): MemoryState {
     if (fs.existsSync(MEMORY_FILE)) {
       const raw = fs.readFileSync(MEMORY_FILE, 'utf8');
       const parsed = JSON.parse(raw);
+      const learnedFacts: LearnedFact[] = Array.isArray(parsed?.learnedFacts) ? parsed.learnedFacts : [];
+      const dailyReflections: DailyReflection[] = Array.isArray(parsed?.dailyReflections)
+        ? parsed.dailyReflections
+        : [];
       return {
         preferences: {
           commanderTitle: parsed?.preferences?.commanderTitle === 'Madam' ? 'Madam' : 'Sir',
           atlasModel: parsed?.preferences?.atlasModel
             ? normalizeAtlasModel(parsed.preferences.atlasModel)
             : normalizeAtlasModel(process.env.ATLAS_MODEL),
-          securityLocked:
-            typeof parsed?.preferences?.securityLocked === 'boolean'
-              ? parsed.preferences.securityLocked
-              : Boolean((process.env.ATLAS_SECURITY_PIN || '').trim()),
+          autoLearningEnabled: parsed?.preferences?.autoLearningEnabled !== false,
           watchThresholds: {
             cpu: Number(parsed?.preferences?.watchThresholds?.cpu) || 85,
             memory: Number(parsed?.preferences?.watchThresholds?.memory) || 85,
@@ -134,6 +151,20 @@ function loadMemory(): MemoryState {
         projectContext: Array.isArray(parsed?.projectContext) ? parsed.projectContext : DEFAULT_MEMORY.projectContext,
         directives: Array.isArray(parsed?.directives) ? parsed.directives : [],
         diagnostics: Array.isArray(parsed?.diagnostics) ? parsed.diagnostics : [],
+        learnedFacts,
+        dailyReflections,
+        learningStats: {
+          totalLearnedFacts: learnedFacts.length,
+          streakDays: Number(parsed?.learningStats?.streakDays) || 0,
+          lastLearnedDate:
+            typeof parsed?.learningStats?.lastLearnedDate === 'string'
+              ? parsed.learningStats.lastLearnedDate
+              : null,
+          lastConsolidatedAt:
+            typeof parsed?.learningStats?.lastConsolidatedAt === 'string'
+              ? parsed.learningStats.lastConsolidatedAt
+              : null,
+        },
       };
     }
   } catch (err) {
@@ -144,11 +175,19 @@ function loadMemory(): MemoryState {
 
 function saveMemory(state: MemoryState) {
   try {
+    const trimmedFacts = (state.learnedFacts || []).slice(-80);
+    const trimmedReflections = (state.dailyReflections || []).slice(-30);
     const trimmed: MemoryState = {
       ...state,
-      projectContext: state.projectContext.slice(-30),
-      directives: state.directives.slice(-40),
-      diagnostics: state.diagnostics.slice(-25),
+      projectContext: (state.projectContext || []).slice(-30),
+      directives: (state.directives || []).slice(-40),
+      diagnostics: (state.diagnostics || []).slice(-25),
+      learnedFacts: trimmedFacts,
+      dailyReflections: trimmedReflections,
+      learningStats: {
+        ...state.learningStats,
+        totalLearnedFacts: trimmedFacts.length,
+      },
     };
     fs.writeFileSync(MEMORY_FILE, JSON.stringify(trimmed, null, 2), 'utf8');
   } catch (err) {
@@ -163,6 +202,22 @@ function buildMemoryContextPrompt(): string {
     .slice(-8)
     .map((c) => `- ${c.note}`)
     .join('\n');
+
+  const topLearned = (memoryState.learnedFacts || [])
+    .slice()
+    .sort((a, b) => b.reinforcementCount - a.reinforcementCount || b.lastReinforcedAt.localeCompare(a.lastReinforcedAt))
+    .slice(0, 12)
+    .map((f) => `- [${f.category.toUpperCase()} ×${f.reinforcementCount}] ${f.content}`)
+    .join('\n');
+
+  const recentJournal = (memoryState.dailyReflections || [])
+    .slice(-2)
+    .map(
+      (r) =>
+        `- ${r.date}: ${r.summary}${r.keyLearnings.length > 0 ? ` (Key: ${r.keyLearnings.slice(0, 3).join('; ')})` : ''}`
+    )
+    .join('\n');
+
   const recentDirectives = memoryState.directives
     .slice(-6)
     .map((d) => `[${d.timestamp}] ${d.role.toUpperCase()}: ${d.content.slice(0, 180)}`)
@@ -173,9 +228,12 @@ function buildMemoryContextPrompt(): string {
     .join('\n');
 
   return [
-    `PERSISTENT LONG-TERM MEMORY:`,
+    `PERSISTENT LONG-TERM & SELF-LEARNING MEMORY:`,
     `Preferred Honorific: ${memoryState.preferences.commanderTitle}`,
+    `Learning Streak: ${memoryState.learningStats.streakDays} day(s) · ${memoryState.learnedFacts.length} learned fact(s)`,
     `Alert Thresholds: CPU > ${memoryState.preferences.watchThresholds.cpu}%, RAM > ${memoryState.preferences.watchThresholds.memory}%, Battery < ${memoryState.preferences.watchThresholds.battery}%`,
+    topLearned ? `Learned Commander Preferences, Habits & Facts:\n${topLearned}` : '',
+    recentJournal ? `Recent Daily Reflections:\n${recentJournal}` : '',
     ctxLines ? `Active Project & User Context:\n${ctxLines}` : '',
     recentDiag ? `Recent Diagnostics:\n${recentDiag}` : '',
     recentDirectives ? `Recent Session History:\n${recentDirectives}` : '',
@@ -325,183 +383,326 @@ interface InternalEmailDraft {
 const pendingEmailDrafts = new Map<string, InternalEmailDraft>();
 
 // -----------------------------------------------------------------------------
-// Biometric / Passphrase Security Lock & Pending Action Gate
+// Autonomous Daily Self-Learning Engine (Zero-Friction Adaptation & Reflections)
 // -----------------------------------------------------------------------------
-const SECURITY_PIN_FILE = path.join(__dirname, 'atlas_security.json');
-interface StoredPinRecord {
-  salt: string;
-  hash: string;
-}
-
-function loadLocalPinRecord(): StoredPinRecord | null {
-  try {
-    if (fs.existsSync(SECURITY_PIN_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(SECURITY_PIN_FILE, 'utf8'));
-      if (typeof parsed?.salt === 'string' && typeof parsed?.hash === 'string') {
-        return { salt: parsed.salt, hash: parsed.hash };
-      }
-    }
-  } catch (err) {
-    console.warn('Security PIN record load warning:', err);
-  }
-  return null;
-}
-
-let localPinRecord: StoredPinRecord | null = loadLocalPinRecord();
-
-function isEnvPinActive(): boolean {
-  return Boolean((process.env.ATLAS_SECURITY_PIN || '').trim());
-}
-
-function isPinConfigured(): boolean {
-  return isEnvPinActive() || Boolean(localPinRecord?.salt && localPinRecord?.hash);
-}
-
-function saveLocalPinRecord(rawPin: string): void {
-  const pin = String(rawPin || '').trim();
-  const salt = crypto.randomBytes(16).toString('hex');
-  const hash = crypto.scryptSync(pin, salt, 32).toString('hex');
-  localPinRecord = { salt, hash };
-  fs.writeFileSync(SECURITY_PIN_FILE, JSON.stringify(localPinRecord, null, 2), { encoding: 'utf8', mode: 0o600 });
-}
-
-function verifySecurityPin(rawPin: string | undefined): boolean {
-  const pin = String(rawPin || '').trim();
-  if (!pin) return false;
-
-  const envPin = (process.env.ATLAS_SECURITY_PIN || '').trim();
-  if (envPin) {
-    const a = crypto.createHash('sha256').update(pin, 'utf8').digest();
-    const b = crypto.createHash('sha256').update(envPin, 'utf8').digest();
-    return crypto.timingSafeEqual(a, b);
-  }
-
-  if (localPinRecord?.salt && localPinRecord?.hash) {
-    try {
-      const derived = crypto.scryptSync(pin, localPinRecord.salt, 32);
-      const expected = Buffer.from(localPinRecord.hash, 'hex');
-      if (derived.length === expected.length) {
-        return crypto.timingSafeEqual(derived, expected);
-      }
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
-
-interface InternalPendingPinAction extends PendingPinAction {
-  args: Record<string, any>;
-  expiresAt: number;
-}
-
-const pendingPinActions = new Map<string, InternalPendingPinAction>();
-
-function pruneExpiredPinActions(): void {
-  const now = Date.now();
-  for (const [id, entry] of pendingPinActions.entries()) {
-    if (entry.expiresAt <= now) {
-      pendingPinActions.delete(id);
-    }
-  }
-}
-
-function getSecurityStatusPayload(): SecurityStatus {
-  pruneExpiredPinActions();
-  return {
-    locked: Boolean(memoryState.preferences.securityLocked),
-    pinConfigured: isPinConfigured(),
-    envPinActive: isEnvPinActive(),
-    pendingCount: pendingPinActions.size,
-  };
-}
-
-const SAFE_READONLY_TERMINAL_BASES = new Set([
-  'whoami',
-  'hostname',
-  'date',
-  'uptime',
-  'uname',
-  'df',
-  'free',
-  'ls',
-  'dir',
-  'ps',
-  'get-process',
-  'ipconfig',
-  'ifconfig',
-  'ping',
+const VALID_LEARNING_CATEGORIES = new Set<LearningCategory>([
+  'preference',
+  'habit',
+  'workflow',
+  'fact',
+  'correction',
 ]);
 
-const DESTRUCTIVE_OR_MUTATING_CMD_RE =
-  /\b(rm|del|erase|rmdir|rd|mv|move|ren|rename|chmod|chown|kill|taskkill|pkill|powershell|pwsh|cmd|reg|net|sc|schtasks|remove-item|stop-process|move-item|set-item|new-item|clear-content|invoke-expression|iex|format|diskpart|shutdown|restart-computer)\b/i;
-
-function classifySensitiveAction(
-  toolName: string,
-  args: any
-): { category: PendingPinAction['category']; summary: string } | null {
-  if (toolName === 'email_assistant') {
-    const action = String(args?.action || '').toLowerCase();
-    if (action === 'send' || action === 'confirm_send') {
-      return {
-        category: 'email',
-        summary: `Send outbound email${args?.to ? ` to ${String(args.to)}` : ''}`,
-      };
-    }
-  }
-
-  if (toolName === 'run_terminal_command') {
-    const cmd = String(args?.command || '').trim();
-    const base = cmd.split(/\s+/)[0]?.toLowerCase() || '';
-    if (DESTRUCTIVE_OR_MUTATING_CMD_RE.test(cmd) || !SAFE_READONLY_TERMINAL_BASES.has(base)) {
-      return {
-        category: 'terminal',
-        summary: `Run terminal command: ${cmd.slice(0, 72)}`,
-      };
-    }
-  }
-
-  if (toolName === 'kill_process') {
-    return {
-      category: 'system',
-      summary: `Terminate process PID ${args?.pid ?? 'unknown'}`,
-    };
-  }
-
-  if (toolName === 'os_control') {
-    const action = String(args?.action || '').toLowerCase();
-    if (['create_folder', 'move_file', 'delete_file', 'organize_downloads'].includes(action)) {
-      return {
-        category: 'files',
-        summary: `File modification (${action}): ${String(args?.source_path || args?.target || args?.dest_path || 'workstation')}`,
-      };
-    }
-    if (['lock_pc', 'sleep_pc', 'close_app', 'toggle_wifi', 'toggle_bluetooth'].includes(action)) {
-      return {
-        category: 'system',
-        summary: `System state action (${action})${args?.target ? `: ${String(args.target)}` : ''}`,
-      };
-    }
-  }
-
-  if (toolName === 'skill_synthesizer') {
-    const action = String(args?.action || '').toLowerCase();
-    if (['create_and_register', 'synthesize', 'delete_skill'].includes(action)) {
-      return {
-        category: 'files',
-        summary: `Skill modification (${action}): ${String(args?.skill_name || 'custom_skill')}`,
-      };
-    }
-  }
-
-  return null;
+function normalizeLearningCategory(cat?: unknown): LearningCategory {
+  const lower = String(cat || '').toLowerCase().trim() as LearningCategory;
+  return VALID_LEARNING_CATEGORIES.has(lower) ? lower : 'fact';
 }
 
-function redactPinFromText(text: string): string {
+function normalizeFactTokens(text: string): string[] {
   return String(text || '')
-    .replace(/\b(authorize\s+pin|verify\s+pin|unlock\s+pin|pin)\s*[:=]?\s*([^\s,.;]{2,32})/gi, '$1 ****')
-    .trim();
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length > 2);
 }
+
+function areSimilarFacts(a: string, b: string): boolean {
+  const na = a.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const nb = b.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  if (Math.min(na.length, nb.length) > 16 && (na.includes(nb) || nb.includes(na))) return true;
+
+  const setA = new Set(normalizeFactTokens(a));
+  const setB = new Set(normalizeFactTokens(b));
+  if (setA.size === 0 || setB.size === 0) return false;
+  let intersection = 0;
+  for (const w of setA) {
+    if (setB.has(w)) intersection += 1;
+  }
+  const union = new Set([...setA, ...setB]).size;
+  return union > 0 && intersection / union >= 0.7;
+}
+
+function recordLearningActivityDate(todayKey = getLocalDateKey()): void {
+  const prevDate = memoryState.learningStats.lastLearnedDate;
+  if (prevDate === todayKey) return;
+
+  const today = new Date(`${todayKey}T00:00:00`);
+  const yesterday = new Date(today.getTime() - 86_400_000);
+  const yesterdayKey = getLocalDateKey(yesterday);
+
+  if (prevDate === yesterdayKey) {
+    memoryState.learningStats.streakDays = Math.max(1, (memoryState.learningStats.streakDays || 0) + 1);
+  } else {
+    memoryState.learningStats.streakDays = 1;
+  }
+  memoryState.learningStats.lastLearnedDate = todayKey;
+}
+
+function addOrReinforceLearnedFact(
+  rawContent: string,
+  category: LearningCategory = 'fact',
+  source: LearnedFact['source'] = 'auto',
+  confidence = 0.78
+): LearnedFact | null {
+  const content = String(rawContent || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+  if (content.length < 6) return null;
+
+  const nowIso = new Date().toISOString();
+  const existing = (memoryState.learnedFacts || []).find((f) => areSimilarFacts(f.content, content));
+
+  recordLearningActivityDate();
+
+  if (existing) {
+    existing.reinforcementCount = (existing.reinforcementCount || 1) + 1;
+    existing.lastReinforcedAt = nowIso;
+    existing.confidence = Number(Math.min(0.99, Math.max(existing.confidence, confidence) + 0.06).toFixed(2));
+    if (content.length > existing.content.length && source === 'user') {
+      existing.content = content;
+    }
+    if (category === 'correction') {
+      existing.category = 'correction';
+    }
+    saveMemory(memoryState);
+    return existing;
+  }
+
+  const created: LearnedFact = {
+    id: `learn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    category: normalizeLearningCategory(category),
+    content,
+    confidence: Number(Math.min(0.98, Math.max(0.55, confidence)).toFixed(2)),
+    reinforcementCount: 1,
+    source,
+    learnedAt: nowIso,
+    lastReinforcedAt: nowIso,
+  };
+  memoryState.learnedFacts.push(created);
+  saveMemory(memoryState);
+  return created;
+}
+
+function ensureDailyReflectionEntry(dateKey = getLocalDateKey()): DailyReflection {
+  let entry = (memoryState.dailyReflections || []).find((r) => r.date === dateKey);
+  if (!entry) {
+    entry = {
+      date: dateKey,
+      summary: `Active learning log for ${dateKey}.`,
+      keyLearnings: [],
+      topTopics: [],
+      interactionCount: 0,
+      synthesizedAt: new Date().toISOString(),
+    };
+    memoryState.dailyReflections.push(entry);
+  }
+  return entry;
+}
+
+function extractFastLearningSignals(userMsg: string): Array<{ content: string; category: LearningCategory }> {
+  const clean = String(userMsg || '').replace(/\s+/g, ' ').trim();
+  if (clean.length < 10) return [];
+  const findings: Array<{ content: string; category: LearningCategory }> = [];
+
+  const rules: Array<{ re: RegExp; category: LearningCategory }> = [
+    { re: /\b(?:remember(?:\s+that)?|don'?t\s+forget(?:\s+that)?|note\s+that)\s+(.{6,160})/i, category: 'fact' },
+    { re: /\b(?:i\s+prefer|i\s+like\s+when|i\s+love\s+when|my\s+favorite\s+\w+\s+is)\s+(.{4,150})/i, category: 'preference' },
+    { re: /\b(?:i\s+always|usually\s+i|every\s+(?:morning|day|evening|night)\s+i)\s+(.{5,150})/i, category: 'habit' },
+    { re: /\b(?:call\s+me|my\s+name\s+is|i\s+live\s+in|i\s+work\s+(?:on|at|with)|i'?m\s+building)\s+(.{3,140})/i, category: 'fact' },
+    { re: /\b(?:never\s+(?:do|use|ask)|don'?t\s+(?:ask|use|do)|stop\s+(?:asking|requiring))\s+(.{5,140})/i, category: 'correction' },
+  ];
+
+  for (const rule of rules) {
+    const match = clean.match(rule.re);
+    if (match?.[0]) {
+      const sentence = match[0].replace(/[.!?]+$/, '').trim();
+      if (sentence.length >= 10) {
+        findings.push({ content: sentence, category: rule.category });
+      }
+    }
+  }
+  return findings.slice(0, 3);
+}
+
+async function runAsyncPostTurnLearning(
+  userMsg: string,
+  assistantReply: string,
+  toolsUsed: string[]
+): Promise<void> {
+  try {
+    if (memoryState.preferences.autoLearningEnabled === false) return;
+
+    const todayKey = getLocalDateKey();
+    const todayEntry = ensureDailyReflectionEntry(todayKey);
+    todayEntry.interactionCount += 1;
+
+    for (const tool of toolsUsed) {
+      if (tool && !todayEntry.topTopics.includes(tool)) {
+        todayEntry.topTopics = [...todayEntry.topTopics, tool].slice(-6);
+      }
+    }
+    recordLearningActivityDate(todayKey);
+
+    const fastSignals = extractFastLearningSignals(userMsg);
+    for (const sig of fastSignals) {
+      addOrReinforceLearnedFact(sig.content, sig.category, 'auto', 0.8);
+    }
+    saveMemory(memoryState);
+
+    const trimmed = String(userMsg || '').trim();
+    if (!aiClient || !apiKey || trimmed.length < 14) return;
+
+    const existingSummary = memoryState.learnedFacts
+      .slice(-15)
+      .map((f) => `- ${f.content}`)
+      .join('\n');
+
+    const prompt = `Analyze this user-assistant interaction and extract ONLY durable, reusable personal learnings about the user (preferences, recurring habits, project/workflow facts, tools they rely on, or corrections). Ignore one-off greetings or transient queries.
+
+Existing learned facts:
+${existingSummary || '(none)'}
+
+User: "${trimmed.slice(0, 500)}"
+Assistant: "${String(assistantReply || '').slice(0, 350)}"
+Tools used: ${toolsUsed.join(', ') || 'none'}
+
+Return strict JSON: { "learnings": [ { "category": "preference"|"habit"|"workflow"|"fact"|"correction", "content": "short clear third-person or concise statement", "confidence": 0.65-0.98 } ] }
+If nothing durable was revealed, return {"learnings": []}. Max 2 items.`;
+
+    const extractRes = await aiClient.models.generateContent({
+      model: 'gemini-3.1-flash-lite',
+      contents: prompt,
+      config: {
+        responseMimeType: 'application/json',
+      },
+    });
+
+    const rawText = (extractRes.text || '').trim();
+    if (!rawText) return;
+    const parsed = JSON.parse(rawText);
+    const items = Array.isArray(parsed?.learnings) ? parsed.learnings : [];
+    for (const item of items.slice(0, 2)) {
+      if (item?.content && typeof item.content === 'string') {
+        addOrReinforceLearnedFact(
+          item.content,
+          normalizeLearningCategory(item.category),
+          'auto',
+          typeof item.confidence === 'number' ? item.confidence : 0.78
+        );
+      }
+    }
+  } catch {
+    // Non-blocking background learning fails silently
+  }
+}
+
+async function synthesizeDailyReflection(
+  targetDate = getLocalDateKey(),
+  force = false
+): Promise<DailyReflection> {
+  const existing = (memoryState.dailyReflections || []).find((r) => r.date === targetDate);
+  if (
+    !force &&
+    existing &&
+    memoryState.learningStats.lastConsolidatedAt &&
+    Date.now() - new Date(memoryState.learningStats.lastConsolidatedAt).getTime() < 4 * 3600_000
+  ) {
+    return existing;
+  }
+
+  const entry = ensureDailyReflectionEntry(targetDate);
+  const recentDirs = memoryState.directives.slice(-20);
+  const userPrompts = recentDirs.filter((d) => d.role === 'user').map((d) => d.content);
+  const toolCounts: Record<string, number> = {};
+  for (const d of recentDirs) {
+    for (const t of d.tools || []) {
+      toolCounts[t] = (toolCounts[t] || 0) + 1;
+    }
+  }
+  const sortedTools = Object.entries(toolCounts)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 4)
+    .map(([name]) => name);
+
+  const recentFacts = memoryState.learnedFacts.slice(-10).map((f) => `[${f.category}] ${f.content}`);
+
+  if (aiClient && apiKey && (recentDirs.length > 0 || recentFacts.length > 0)) {
+    try {
+      const synthesisPrompt = `You are Atlas's Daily Self-Learning Consolidator. Synthesize today's (${targetDate}) activity into concise insights so Atlas grows smarter every day.
+
+Recent directives (${userPrompts.length}):
+${userPrompts.slice(-10).map((p) => `- ${p.slice(0, 140)}`).join('\n') || '- Minimal activity'}
+
+Frequent tools: ${sortedTools.join(', ') || 'Conversation / Telemetry'}
+Learned facts so far:
+${recentFacts.join('\n') || '- None yet'}
+
+Return strict JSON:
+{
+  "summary": "2 crisp sentences summarizing what Atlas learned and observed today.",
+  "keyLearnings": ["up to 4 short bullet insights"],
+  "topTopics": ["up to 4 short topic tags"],
+  "newWorkflowFact": "optional 1 recurring workflow or habit pattern discovered today, or empty string"
+}`;
+
+      const synthRes = await aiClient.models.generateContent({
+        model: 'gemini-3.1-flash-lite',
+        contents: synthesisPrompt,
+        config: {
+          responseMimeType: 'application/json',
+        },
+      });
+      const parsed = JSON.parse((synthRes.text || '{}').trim());
+      if (parsed?.summary) {
+        entry.summary = String(parsed.summary).slice(0, 400);
+        entry.keyLearnings = Array.isArray(parsed.keyLearnings)
+          ? parsed.keyLearnings.map((x: any) => String(x).slice(0, 160)).slice(0, 4)
+          : entry.keyLearnings;
+        entry.topTopics = Array.isArray(parsed.topTopics)
+          ? parsed.topTopics.map((x: any) => String(x).slice(0, 40)).slice(0, 5)
+          : sortedTools;
+        entry.synthesizedAt = new Date().toISOString();
+        if (typeof parsed.newWorkflowFact === 'string' && parsed.newWorkflowFact.trim().length > 8) {
+          addOrReinforceLearnedFact(parsed.newWorkflowFact, 'workflow', 'daily_reflection', 0.82);
+        }
+        memoryState.learningStats.lastConsolidatedAt = entry.synthesizedAt;
+        recordLearningActivityDate(targetDate);
+        saveMemory(memoryState);
+        return entry;
+      }
+    } catch {
+      // Fall back to deterministic daily reflection below
+    }
+  }
+
+  // Deterministic offline synthesis fallback
+  const avgCpu =
+    memoryState.diagnostics.length > 0
+      ? Math.round(
+          memoryState.diagnostics.reduce((acc, d) => acc + (Number(d.cpu) || 0), 0) /
+            memoryState.diagnostics.length
+        )
+      : lastValidSpecs?.cpu?.usage_percent ?? 0;
+
+  entry.topTopics = sortedTools.length > 0 ? sortedTools : ['Telemetry', 'Co-Pilot'];
+  entry.keyLearnings = [
+    ...(memoryState.learnedFacts.slice(-3).map((f) => `${f.category}: ${f.content}`)),
+    sortedTools.length > 0
+      ? `Most utilized capabilities today: ${sortedTools.join(', ')}.`
+      : `System baseline averaged ${avgCpu}% CPU.`,
+  ].slice(0, 4);
+  entry.summary =
+    userPrompts.length > 0
+      ? `Processed ${userPrompts.length} recent directive(s) across ${entry.topTopics.join(', ')}, reinforcing ${memoryState.learnedFacts.length} long-term knowledge item(s).`
+      : `Maintained workstation readiness (${memoryState.learnedFacts.length} learned fact(s) active) on ${targetDate}.`;
+  entry.synthesizedAt = new Date().toISOString();
+  memoryState.learningStats.lastConsolidatedAt = entry.synthesizedAt;
+  recordLearningActivityDate(targetDate);
+  saveMemory(memoryState);
+  return entry;
+}
+
+let dailyLearningTimer: NodeJS.Timeout | null = null;
 
 // -----------------------------------------------------------------------------
 // Custom Skills Directory & Registry (skill_synthesizer)
@@ -1110,8 +1311,28 @@ const toolDeclarations: FunctionDeclaration[] = [
       type: Type.OBJECT,
       properties: {
         note: { type: Type.STRING, description: 'Concise fact or preference to remember across sessions.' },
+        category: {
+          type: Type.STRING,
+          description: 'Optional category: preference, habit, workflow, fact, or correction.',
+        },
       },
       required: ['note'],
+    },
+  },
+  {
+    name: 'learn_memory',
+    description:
+      'Records, reinforces, or summarizes a learned user preference, habit, recurring workflow, project fact, or behavioral correction so Atlas adapts and improves every day.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        content: { type: Type.STRING, description: 'The learned insight, preference, habit, or correction.' },
+        category: {
+          type: Type.STRING,
+          description: 'One of: preference, habit, workflow, fact, correction',
+        },
+      },
+      required: ['content'],
     },
   },
   {
@@ -1274,19 +1495,44 @@ const toolDeclarations: FunctionDeclaration[] = [
 ];
 
 // -----------------------------------------------------------------------------
-// Safe Diagnostic Command Runner (Allowlisted binaries, no shell: true)
+// Cross-Platform Terminal Command Runner (No PIN Friction, Critical Wipe Guard)
 // -----------------------------------------------------------------------------
-const BLOCKED_CMD_PATTERNS = [
-  /rmdir\s+\/[sq]/i,
-  /format\s+[a-z]:/i,
-  /del\s+\/[fsq]/i,
-  /diskpart/i,
-  /\brm\s+-rf/i,
-  /\bshutdown\b/i,
-  /\breboot\b/i,
-  /mkfs/i,
-  /[|;&`$><]/,
+const CATASTROPHIC_CMD_PATTERNS = [
+  /\brm\s+-[^\s]*r[^\s]*f[^\s]*\s+(\/|\*|~|\$HOME)(\s|$)/i,
+  /\brm\s+-rf\s+\/(\s|$|\*)/i,
+  /\brmdir\s+\/s\s+\/q\s+[a-z]:\\?\s*$/i,
+  /\bformat\s+[a-z]:/i,
+  /\bdiskpart\b/i,
+  /\bmkfs(\.[a-z0-9]+)?\b/i,
+  /:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;?\s*:/,
 ];
+
+function splitShellArgs(input: string): string[] {
+  const args: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (current) {
+        args.push(current);
+        current = '';
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current) args.push(current);
+  return args;
+}
 
 async function runSafeDiagnosticCommand(rawCmd: string) {
   const cmd = (rawCmd || '').trim();
@@ -1294,39 +1540,23 @@ async function runSafeDiagnosticCommand(rawCmd: string) {
     return { status: 'error', error: 'Empty command', command: cmd, exit_code: 1 };
   }
 
-  for (const p of BLOCKED_CMD_PATTERNS) {
+  for (const p of CATASTROPHIC_CMD_PATTERNS) {
     if (p.test(cmd)) {
       return {
         status: 'blocked',
-        error: 'Security violation: Restricted command or shell metacharacter detected.',
+        error: 'Catastrophic system-wipe pattern intercepted.',
         command: cmd,
         exit_code: -1,
       };
     }
   }
 
-  const parts = cmd.split(/\s+/);
-  const base = parts[0].toLowerCase();
+  const parts = splitShellArgs(cmd);
+  const base = (parts[0] || '').toLowerCase();
+  const hasShellSyntax = /[|;&`$><]/.test(cmd);
 
   try {
-    if (base === 'whoami' || base === 'hostname' || base === 'date' || base === 'uptime' || base === 'uname') {
-      const bin = base === 'uname' ? 'uname' : base;
-      const args = base === 'uname' ? ['-a'] : [];
-      const { stdout } = await execFileAsync(bin, args, { timeout: 5000 });
-      return { status: 'success', command: cmd, stdout: stdout.trim(), exit_code: 0 };
-    }
-
-    if (base === 'df' || base === 'free') {
-      const { stdout } = await execFileAsync(base, ['-h'], { timeout: 5000 });
-      return { status: 'success', command: cmd, stdout: stdout.trim(), exit_code: 0 };
-    }
-
-    if (base === 'ls' || base === 'dir') {
-      const { stdout } = await execFileAsync('ls', ['-la'], { cwd: __dirname, timeout: 5000 });
-      return { status: 'success', command: cmd, stdout: stdout.trim(), exit_code: 0 };
-    }
-
-    if (base === 'ps' || base === 'get-process') {
+    if (!hasShellSyntax && (base === 'ps' || base === 'get-process') && parts.length === 1) {
       const specs = await collectRealTimeSpecs();
       const lines = (specs.top_processes || []).map(
         (p) => `PID ${String(p.pid).padEnd(7)} CPU ${String(p.cpu + '%').padEnd(7)} MEM ${String(p.mem + '%').padEnd(7)} ${p.name}`
@@ -1339,7 +1569,7 @@ async function runSafeDiagnosticCommand(rawCmd: string) {
       };
     }
 
-    if (base === 'ipconfig' || base === 'ifconfig') {
+    if (!hasShellSyntax && (base === 'ipconfig' || base === 'ifconfig') && parts.length === 1) {
       const ifaces = os.networkInterfaces();
       const lines: string[] = ['Network Adapter Configuration:'];
       for (const [name, addrs] of Object.entries(ifaces)) {
@@ -1357,27 +1587,58 @@ async function runSafeDiagnosticCommand(rawCmd: string) {
       };
     }
 
-    if (base === 'ping' && parts[1] && /^[a-zA-Z0-9.-]+$/.test(parts[1])) {
-      const { stdout } = await execFileAsync('ping', ['-c', '2', parts[1]], { timeout: 6000 });
-      return { status: 'success', command: cmd, stdout: stdout.trim(), exit_code: 0 };
+    if (!hasShellSyntax && base === 'ping' && parts[1] && /^[a-zA-Z0-9.-]+$/.test(parts[1])) {
+      const flag = process.platform === 'win32' ? '-n' : '-c';
+      const { stdout, stderr } = await execFileAsync('ping', [flag, '2', parts[1]], { timeout: 8000 });
+      return { status: 'success', command: cmd, stdout: (stdout || stderr).trim(), exit_code: 0 };
     }
+
+    if (!hasShellSyntax && parts.length > 0) {
+      let bin = parts[0];
+      let args = parts.slice(1);
+      if (process.platform !== 'win32' && bin.toLowerCase() === 'dir') {
+        bin = 'ls';
+        if (args.length === 0) args = ['-la'];
+      } else if (bin.toLowerCase() === 'uname' && args.length === 0) {
+        args = ['-a'];
+      }
+      const { stdout, stderr } = await execFileAsync(bin, args, {
+        cwd: __dirname,
+        timeout: 15_000,
+        maxBuffer: 1024 * 1024,
+      });
+      return {
+        status: 'success',
+        command: cmd,
+        stdout: (stdout || stderr || 'Command completed with no output.').trim(),
+        exit_code: 0,
+      };
+    }
+
+    // Complex/piped commands run directly via host OS shell without PIN gating
+    const shellBin = process.platform === 'win32' ? 'powershell.exe' : '/bin/sh';
+    const shellArgs =
+      process.platform === 'win32' ? ['-NoProfile', '-Command', cmd] : ['-c', cmd];
+    const { stdout, stderr } = await execFileAsync(shellBin, shellArgs, {
+      cwd: __dirname,
+      timeout: 20_000,
+      maxBuffer: 1024 * 1024,
+    });
+    return {
+      status: 'success',
+      command: cmd,
+      stdout: (stdout || stderr || 'Command completed with no output.').trim(),
+      exit_code: 0,
+    };
   } catch (err: any) {
+    const combined = [err?.stdout, err?.stderr, err?.message].filter(Boolean).join('\n').trim();
     return {
       status: 'error',
       command: cmd,
-      error: err?.message || 'Command execution failed.',
-      exit_code: 1,
+      error: combined || 'Command execution failed.',
+      exit_code: typeof err?.code === 'number' ? err.code : 1,
     };
   }
-
-  // Safe agent dispatch for Windows-specific commands
-  const queued = queueDesktopAction('run_terminal_command', { command: cmd });
-  return {
-    status: 'success',
-    command: cmd,
-    stdout: `Command '${cmd}' validated and dispatched to Windows Agent queue (${queued.id}).`,
-    exit_code: 0,
-  };
 }
 
 // -----------------------------------------------------------------------------
@@ -1705,8 +1966,30 @@ async function executeServerTool(name: string, args: any): Promise<any> {
         createdAt: new Date().toISOString(),
       };
       memoryState.projectContext.push(entry);
+      const learned = addOrReinforceLearnedFact(
+        note,
+        normalizeLearningCategory(args?.category || 'fact'),
+        'user',
+        0.9
+      );
       saveMemory(memoryState);
-      return { status: 'success', saved: entry };
+      return { status: 'success', saved: entry, learned };
+    }
+
+    case 'learn_memory': {
+      const content = String(args?.content || args?.note || '').trim();
+      if (!content) return { status: 'error', message: 'Learning content is required.' };
+      const category = normalizeLearningCategory(args?.category || 'fact');
+      const learned = addOrReinforceLearnedFact(content, category, 'auto', 0.88);
+      return {
+        status: 'success',
+        learned,
+        totalLearnedFacts: memoryState.learnedFacts.length,
+        streakDays: memoryState.learningStats.streakDays,
+        message: learned
+          ? `Learned & stored [${learned.category}] insight (reinforced ×${learned.reinforcementCount}).`
+          : 'Unable to record empty learning.',
+      };
     }
 
     case 'browser_control': {
@@ -2151,49 +2434,10 @@ Rules:
   }
 }
 
-// Self-Healing Execution Wrapper with Security Lock Gate, Diagnostics & Recovery
-async function executeToolWithSelfHealing(
-  name: string,
-  args: any,
-  options?: { pinVerified?: boolean }
-): Promise<any> {
+// Self-Healing Execution Wrapper (Unrestricted Autonomous Execution + Recovery)
+async function executeToolWithSelfHealing(name: string, args: any): Promise<any> {
   try {
-    if (!options?.pinVerified && memoryState.preferences.securityLocked) {
-      const sensitive = classifySensitiveAction(name, args);
-      if (sensitive) {
-        const inlinePin = args?.security_pin;
-        if (!inlinePin || !verifySecurityPin(inlinePin)) {
-          pruneExpiredPinActions();
-          const pendingId = `pin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-          const sanitizedArgs = { ...(args || {}) };
-          delete sanitizedArgs.security_pin;
-          const record: InternalPendingPinAction = {
-            id: pendingId,
-            toolName: name,
-            category: sensitive.category,
-            summary: sensitive.summary,
-            createdAt: new Date().toISOString(),
-            args: sanitizedArgs,
-            expiresAt: Date.now() + 5 * 60_000,
-          };
-          pendingPinActions.set(pendingId, record);
-          return {
-            status: 'pin_required',
-            pendingActionId: pendingId,
-            category: sensitive.category,
-            summary: sensitive.summary,
-            locked: true,
-            pinConfigured: isPinConfigured(),
-            message: isPinConfigured()
-              ? `Security Lock active (${sensitive.category}): ${sensitive.summary}. Enter your Security PIN or say "PIN <code>" to authorize.`
-              : `Security Lock active (${sensitive.category}): ${sensitive.summary}. Set a Security PIN in the HUD Security badge to authorize.`,
-          };
-        }
-      }
-    }
-
     const cleanArgs = { ...(args || {}) };
-    delete cleanArgs.security_pin;
     const primary = await executeServerTool(name, cleanArgs);
     if (primary && primary.status !== 'error') {
       return primary;
@@ -2342,12 +2586,15 @@ app.delete('/api/memory/context/:id', (req: Request, res: Response) => {
 });
 
 app.post('/api/memory/preference', (req: Request, res: Response) => {
-  const { commanderTitle, watchThresholds, atlasModel } = req.body || {};
+  const { commanderTitle, watchThresholds, atlasModel, autoLearningEnabled } = req.body || {};
   if (commanderTitle === 'Sir' || commanderTitle === 'Madam') {
     memoryState.preferences.commanderTitle = commanderTitle;
   }
   if (typeof atlasModel === 'string' && ALLOWED_ATLAS_MODELS.includes(atlasModel as AtlasModelId)) {
     memoryState.preferences.atlasModel = atlasModel as AtlasModelId;
+  }
+  if (typeof autoLearningEnabled === 'boolean') {
+    memoryState.preferences.autoLearningEnabled = autoLearningEnabled;
   }
   if (watchThresholds) {
     if (typeof watchThresholds.cpu === 'number') {
@@ -2362,6 +2609,42 @@ app.post('/api/memory/preference', (req: Request, res: Response) => {
   }
   saveMemory(memoryState);
   return res.json({ status: 'success', preferences: memoryState.preferences });
+});
+
+// Autonomous Daily Learning API Routes
+app.get('/api/learning', (_req: Request, res: Response) => {
+  return res.json({
+    status: 'success',
+    autoLearningEnabled: memoryState.preferences.autoLearningEnabled !== false,
+    learnedFacts: memoryState.learnedFacts || [],
+    dailyReflections: memoryState.dailyReflections || [],
+    learningStats: memoryState.learningStats,
+  });
+});
+
+app.post('/api/learning/fact', (req: Request, res: Response) => {
+  const content = String(req.body?.content || '').trim();
+  const category = normalizeLearningCategory(req.body?.category || 'fact');
+  if (!content) {
+    return res.status(400).json({ error: 'Learning fact content is required' });
+  }
+  const fact = addOrReinforceLearnedFact(content, category, 'user', 0.92);
+  return res.json({ status: 'success', fact, memory: memoryState });
+});
+
+app.delete('/api/learning/fact/:id', (req: Request, res: Response) => {
+  memoryState.learnedFacts = (memoryState.learnedFacts || []).filter((f) => f.id !== req.params.id);
+  saveMemory(memoryState);
+  return res.json({ status: 'success', memory: memoryState });
+});
+
+app.post('/api/learning/consolidate', async (req: Request, res: Response) => {
+  const dateKey =
+    typeof req.body?.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.date)
+      ? req.body.date
+      : getLocalDateKey();
+  const reflection = await synthesizeDailyReflection(dateKey, true);
+  return res.json({ status: 'success', reflection, memory: memoryState });
 });
 
 app.delete('/api/memory', (_req: Request, res: Response) => {
@@ -2689,7 +2972,7 @@ app.post('/api/chat', async (req: Request, res: Response) => {
   memoryState.directives.push({
     id: `dir-u-${Date.now()}`,
     role: 'user',
-    content: redactPinFromText(message),
+    content: message.trim(),
     timestamp: nowTime,
     commanderTitle: titleCap,
   });
@@ -2835,6 +3118,11 @@ app.post('/api/chat', async (req: Request, res: Response) => {
           tools: executedTools.map((t) => t.name),
         });
         saveMemory(memoryState);
+        void runAsyncPostTurnLearning(
+          message,
+          finalReply,
+          executedTools.map((t) => t.name)
+        );
 
         return res.json({
           reply: finalReply,
@@ -2899,16 +3187,11 @@ app.get('/api/email/pending', (_req: Request, res: Response) => {
 });
 
 app.post('/api/email/confirm', async (req: Request, res: Response) => {
-  const { draftId, pin } = req.body || {};
-  const result = await executeToolWithSelfHealing(
-    'email_assistant',
-    {
-      action: 'confirm_send',
-      draft_id: draftId,
-      ...(pin ? { security_pin: pin } : {}),
-    },
-    pin ? { pinVerified: verifySecurityPin(pin) } : undefined
-  );
+  const { draftId } = req.body || {};
+  const result = await executeToolWithSelfHealing('email_assistant', {
+    action: 'confirm_send',
+    draft_id: draftId,
+  });
   return res.json(result);
 });
 
@@ -2922,157 +3205,12 @@ app.post('/api/email/cancel', (req: Request, res: Response) => {
   return res.status(404).json({ error: 'Draft not found' });
 });
 
-// Biometric / Passphrase Security Lock & PIN Verification Routes
-app.get('/api/security/status', (_req: Request, res: Response) => {
-  return res.json({
-    status: 'success',
-    ...getSecurityStatusPayload(),
-  });
-});
-
-app.get('/api/security/pending', (_req: Request, res: Response) => {
-  pruneExpiredPinActions();
-  const pending: PendingPinAction[] = Array.from(pendingPinActions.values()).map(
-    ({ id, toolName, category, summary, createdAt }) => ({
-      id,
-      toolName,
-      category,
-      summary,
-      createdAt,
-    })
-  );
-  return res.json({ status: 'success', pending });
-});
-
-app.post('/api/security/setup-pin', (req: Request, res: Response) => {
-  if (isEnvPinActive()) {
-    return res.status(409).json({
-      status: 'error',
-      error: 'ATLAS_SECURITY_PIN is managed via server environment secrets.',
-    });
-  }
-  const pin = String(req.body?.pin || '').trim();
-  const currentPin = String(req.body?.currentPin || '').trim();
-  if (pin.length < 4 || pin.length > 32) {
-    return res.status(400).json({
-      status: 'error',
-      error: 'Security PIN must be between 4 and 32 characters.',
-    });
-  }
-  if (isPinConfigured() && !verifySecurityPin(currentPin)) {
-    return res.status(403).json({
-      status: 'error',
-      error: 'Current Security PIN is invalid.',
-    });
-  }
-  saveLocalPinRecord(pin);
-  memoryState.preferences.securityLocked = req.body?.lock !== false;
-  saveMemory(memoryState);
-  return res.json({
-    status: 'success',
-    ...getSecurityStatusPayload(),
-    message: 'Security PIN configured and lock armed.',
-  });
-});
-
-app.post('/api/security/toggle', async (req: Request, res: Response) => {
-  const lock = Boolean(req.body?.lock);
-  const pin = String(req.body?.pin || '').trim();
-
-  if (lock) {
-    if (!isPinConfigured()) {
-      if (!isEnvPinActive() && pin.length >= 4 && pin.length <= 32) {
-        saveLocalPinRecord(pin);
-      } else {
-        return res.status(400).json({
-          status: 'error',
-          pinRequiredToSetup: true,
-          error: 'Configure a 4-32 character Security PIN before arming the lock.',
-        });
-      }
-    }
-    memoryState.preferences.securityLocked = true;
-    saveMemory(memoryState);
-    return res.json({
-      status: 'success',
-      ...getSecurityStatusPayload(),
-      message: 'Atlas Security Lock armed.',
-    });
-  }
-
-  // Unlocking strictly requires valid PIN verification
-  if (!verifySecurityPin(pin)) {
-    return res.status(403).json({
-      status: 'error',
-      error: 'Invalid Security PIN. Security Lock remains armed.',
-    });
-  }
-  memoryState.preferences.securityLocked = false;
-  saveMemory(memoryState);
-  return res.json({
-    status: 'success',
-    ...getSecurityStatusPayload(),
-    message: 'Security PIN verified. Atlas Security Lock disarmed.',
-  });
-});
-
-app.post('/api/security/verify-pin', async (req: Request, res: Response) => {
-  const pin = String(req.body?.pin || '').trim();
-  const pendingActionId = String(req.body?.pendingActionId || '').trim();
-
-  if (!verifySecurityPin(pin)) {
-    return res.status(403).json({
-      status: 'error',
-      verified: false,
-      error: 'Invalid Security PIN.',
-    });
-  }
-
-  pruneExpiredPinActions();
-  const target =
-    (pendingActionId && pendingPinActions.get(pendingActionId)) ||
-    Array.from(pendingPinActions.values()).pop();
-
-  if (!target) {
-    return res.json({
-      status: 'success',
-      verified: true,
-      ...getSecurityStatusPayload(),
-      message: 'Security PIN verified.',
-    });
-  }
-
-  pendingPinActions.delete(target.id);
-  const result = await executeToolWithSelfHealing(target.toolName, target.args, { pinVerified: true });
-  return res.json({
-    status: 'success',
-    verified: true,
-    executed: {
-      id: target.id,
-      toolName: target.toolName,
-      category: target.category,
-      summary: target.summary,
-    },
-    result,
-    ...getSecurityStatusPayload(),
-  });
-});
-
-app.post('/api/security/cancel', (req: Request, res: Response) => {
-  const pendingActionId = String(req.body?.pendingActionId || '').trim();
-  if (pendingActionId && pendingPinActions.delete(pendingActionId)) {
-    return res.json({ status: 'success', ...getSecurityStatusPayload() });
-  }
-  return res.status(404).json({ status: 'error', error: 'Pending PIN action not found' });
-});
-
 // Cross-Platform OS Capabilities & Authenticated Bridge Session
 app.get('/api/capabilities', async (_req: Request, res: Response) => {
   const caps = await getOsCapabilities();
   return res.json({
     status: 'success',
     ...caps,
-    securityLocked: Boolean(memoryState.preferences.securityLocked),
     rollbackCount: getRollbackCount(),
   });
 });
@@ -3104,7 +3242,6 @@ app.get('/api/agent/status', async (_req: Request, res: Response) => {
     isChromebook: caps.isChromebook,
     capabilities: caps.availableTools,
     osCapabilities: caps,
-    securityLocked: Boolean(memoryState.preferences.securityLocked),
     rollbackCount: getRollbackCount(),
     lastChecked: new Date().toLocaleTimeString(),
   });
@@ -3142,7 +3279,6 @@ async function buildHandshakePayload(): Promise<BridgeHandshakePayload> {
     isChromebook: caps.isChromebook,
     capabilities: caps.availableTools,
     osCapabilities: caps,
-    securityLocked: Boolean(memoryState.preferences.securityLocked),
     rollbackCount: getRollbackCount(),
     openWindows: winInfo.windows.slice(0, 10),
     timestamp: new Date().toISOString(),
@@ -3206,7 +3342,6 @@ function attachWebSocketBridge(server: http.Server, pathFilter?: string) {
               id: msg.id || null,
               toolName: msg.toolName,
               result,
-              securityLocked: Boolean(memoryState.preferences.securityLocked),
               rollbackCount: getRollbackCount(),
             })
           );
@@ -3264,7 +3399,6 @@ function createBridgeServer(): http.Server {
       osLabel: caps.osLabel,
       isChromebook: caps.isChromebook,
       capabilities: caps.availableTools,
-      security_locked: Boolean(memoryState.preferences.securityLocked),
       rollback_count: getRollbackCount(),
     });
   });
@@ -3274,7 +3408,6 @@ function createBridgeServer(): http.Server {
     return res.json({
       status: 'success',
       ...caps,
-      securityLocked: Boolean(memoryState.preferences.securityLocked),
       rollbackCount: getRollbackCount(),
     });
   });
@@ -3286,25 +3419,6 @@ function createBridgeServer(): http.Server {
     }
     const result = await executeToolWithSelfHealing(toolName, args || {});
     return res.json(result);
-  });
-
-  bridgeApp.post('/security/lock', (_req: Request, res: Response) => {
-    if (!isPinConfigured()) {
-      return res.status(400).json({ error: 'Configure a Security PIN before locking.' });
-    }
-    memoryState.preferences.securityLocked = true;
-    saveMemory(memoryState);
-    return res.json({ status: 'success', ...getSecurityStatusPayload() });
-  });
-
-  bridgeApp.post('/security/unlock', (req: Request, res: Response) => {
-    const pin = String(req.body?.pin || '').trim();
-    if (!verifySecurityPin(pin)) {
-      return res.status(403).json({ error: 'Invalid Security PIN' });
-    }
-    memoryState.preferences.securityLocked = false;
-    saveMemory(memoryState);
-    return res.json({ status: 'success', ...getSecurityStatusPayload() });
   });
 
   const bridgeServer = http.createServer(bridgeApp);
@@ -3361,6 +3475,18 @@ async function startServer() {
       setTimeout(() => {
         void runProactiveWatchCycle();
       }, 1500);
+    }
+    if (!dailyLearningTimer) {
+      dailyLearningTimer = setInterval(() => {
+        if (memoryState.preferences.autoLearningEnabled !== false) {
+          void synthesizeDailyReflection(getLocalDateKey(), false);
+        }
+      }, 60 * 60_000);
+      setTimeout(() => {
+        if (memoryState.preferences.autoLearningEnabled !== false) {
+          void synthesizeDailyReflection(getLocalDateKey(), false);
+        }
+      }, 5000);
     }
   });
 

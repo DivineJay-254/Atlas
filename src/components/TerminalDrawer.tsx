@@ -19,10 +19,10 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
   const promptPrefix =
     shellName === 'PowerShell' ? 'PS C:\\Atlas>' : shellName === 'zsh' ? 'atlas@mac ~ %' : 'atlas@host:~$';
   const [command, setCommand] = useState('');
-  const [history, setHistory] = useState<Array<{ cmd: string; output: string; status: 'success' | 'blocked' | 'error' | 'pin_required' }>>([
+  const [history, setHistory] = useState<Array<{ cmd: string; output: string; status: 'success' | 'blocked' | 'error' }>>([
     {
       cmd: 'whoami',
-      output: `Atlas security rails active (${osLabel} · ${shellName}).`,
+      output: `Atlas direct shell active (${osLabel} · ${shellName}). No PIN required.`,
       status: 'success'
     }
   ]);
@@ -40,10 +40,8 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
 
     try {
       const res = await onRunCommand(currentCmd);
-      const nextStatus: 'success' | 'blocked' | 'error' | 'pin_required' =
-        res?.status === 'pin_required'
-          ? 'pin_required'
-          : res?.status === 'blocked'
+      const nextStatus: 'success' | 'blocked' | 'error' =
+        res?.status === 'blocked'
           ? 'blocked'
           : res?.status === 'error'
           ? 'error'
@@ -98,10 +96,10 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
           </div>
         </div>
 
-        {/* Security rails banner */}
+        {/* Shell status banner */}
         <div className="bg-cyan-950/40 px-4 py-2 border-b border-cyan-500/10 flex items-center justify-between text-[11px] font-mono text-slate-400">
-          <span className="text-cyan-400">Security blocklist active: rmdir /s /q, format, diskpart intercepted</span>
-          <span className="text-emerald-400 font-semibold">FAILSAFE: ENABLED</span>
+          <span className="text-cyan-400">Direct cross-platform execution · zero PIN friction</span>
+          <span className="text-emerald-400 font-semibold">AUTONOMOUS: ON</span>
         </div>
 
         {/* Output Stream */}
@@ -117,12 +115,6 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
                     <span>BLOCKED</span>
                   </span>
                 )}
-                {item.status === 'pin_required' && (
-                  <span className="bg-amber-950/80 text-amber-300 text-[10px] px-1.5 py-0.2 rounded border border-amber-500/40 flex items-center space-x-1">
-                    <ShieldAlert className="w-3 h-3" />
-                    <span>PIN REQUIRED</span>
-                  </span>
-                )}
                 {item.status === 'success' && (
                   <CheckCircle className="w-3 h-3 text-emerald-400" />
                 )}
@@ -131,7 +123,7 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
                 className={`p-2 rounded text-[11px] whitespace-pre-wrap ${
                   item.status === 'blocked'
                     ? 'bg-red-950/30 text-red-300 border border-red-500/20'
-                    : item.status === 'error' || item.status === 'pin_required'
+                    : item.status === 'error'
                     ? 'bg-amber-950/30 text-amber-300 border border-amber-500/20'
                     : 'text-slate-300'
                 }`}

@@ -47,7 +47,7 @@ export function useBridgeSocket() {
   const mountedRef = useRef(true);
 
   const fetchCapabilities = useCallback(async () => {
-    const res = await safeFetchJson<OsCapabilities & { securityLocked?: boolean; rollbackCount?: number }>(
+    const res = await safeFetchJson<OsCapabilities & { rollbackCount?: number }>(
       '/api/capabilities'
     );
     if (res.ok && res.data && mountedRef.current) {
@@ -59,7 +59,6 @@ export function useBridgeSocket() {
         isChromebook: res.data!.isChromebook,
         capabilities: res.data!.availableTools,
         osCapabilities: res.data!,
-        securityLocked: res.data!.securityLocked,
         rollbackCount: res.data!.rollbackCount,
         lastChecked: new Date().toLocaleTimeString(),
       }));
@@ -120,7 +119,6 @@ export function useBridgeSocket() {
               isChromebook: hs.isChromebook,
               capabilities: hs.capabilities,
               osCapabilities: hs.osCapabilities,
-              securityLocked: hs.securityLocked,
               rollbackCount: hs.rollbackCount,
               lastChecked: new Date().toLocaleTimeString(),
             });
@@ -130,8 +128,6 @@ export function useBridgeSocket() {
           } else if (msg?.type === 'result') {
             setBridgeStatus((prev) => ({
               ...prev,
-              securityLocked:
-                typeof msg.securityLocked === 'boolean' ? msg.securityLocked : prev.securityLocked,
               rollbackCount:
                 typeof msg.rollbackCount === 'number' ? msg.rollbackCount : prev.rollbackCount,
               lastChecked: new Date().toLocaleTimeString(),

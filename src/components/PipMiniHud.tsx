@@ -6,8 +6,6 @@ import {
   Volume2,
   VolumeX,
   ArrowUpRight,
-  Lock,
-  Unlock,
 } from 'lucide-react';
 import type { VoiceEngineState } from '../hooks/useVoiceEngine';
 
@@ -18,7 +16,6 @@ interface PipMiniHudProps {
   voice: VoiceEngineState;
   isAudioMuted: boolean;
   onToggleAudioMute: () => void;
-  securityLocked: boolean;
   latestReply: string;
   inputDirective: string;
   onInputChange: (val: string) => void;
@@ -33,7 +30,6 @@ export const PipMiniHud: React.FC<PipMiniHudProps> = ({
   voice,
   isAudioMuted,
   onToggleAudioMute,
-  securityLocked,
   latestReply,
   inputDirective,
   onInputChange,
@@ -54,16 +50,6 @@ export const PipMiniHud: React.FC<PipMiniHudProps> = ({
         </div>
 
         <div className="flex items-center space-x-1 shrink-0">
-          <span
-            className={`p-1 rounded border ${
-              securityLocked
-                ? 'bg-amber-950/60 border-amber-400/40 text-amber-300'
-                : 'bg-slate-900 border-slate-800 text-slate-400'
-            }`}
-            title={securityLocked ? 'PIN Lock Armed' : 'Unlocked'}
-          >
-            {securityLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-          </span>
           <button
             onClick={onToggleAudioMute}
             className={`p-1 rounded border cursor-pointer ${

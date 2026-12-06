@@ -18,8 +18,6 @@ import {
   Mail,
   CheckCircle,
   Lock,
-  Unlock,
-  KeyRound,
   Undo2,
   Mic,
   MicOff,
@@ -41,6 +39,8 @@ import {
   Laptop,
   Power,
   AppWindow,
+  Flame,
+  RefreshCw,
 } from 'lucide-react';
 import { DirectivesFeed } from './components/DirectivesFeed';
 import { TerminalDrawer } from './components/TerminalDrawer';
@@ -53,14 +53,13 @@ import { useBridgeSocket } from './hooks/useBridgeSocket';
 import { safeFetchJson } from './utils/safeFetchJson';
 import {
   AtlasModelId,
+  LearningCategory,
   MemoryPreferences,
   MemoryState,
   Message,
   PendingEmailDraft,
-  PendingPinAction,
   PredictiveIntent,
   ProactiveAlert,
-  SecurityStatus,
   SynthesizedSkill,
   SystemSpecs,
   WeatherData,
@@ -121,7 +120,7 @@ export default function App() {
       id: 'init-1',
       role: 'assistant',
       content:
-        'Atlas Floating Co-Pilot armed, sir. Always-on wake word, cross-platform OS orchestration, and Document PiP are ready.',
+        'Atlas Co-Pilot armed, sir. Unrestricted execution, always-on wake word, and continuous daily self-learning are active.',
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       commanderTitle: 'Sir',
       modelUsed: 'gemini-4-hydrogen',
@@ -133,6 +132,8 @@ export default function App() {
   const [deviceCoords, setDeviceCoords] = useState<{ lat?: number; lon?: number }>({});
 
   const [memoryState, setMemoryState] = useState<MemoryState | null>(null);
+  const [autoLearningEnabled, setAutoLearningEnabled] = useState(true);
+  const [isConsolidatingLearning, setIsConsolidatingLearning] = useState(false);
   const [thresholds, setThresholds] = useState<MemoryPreferences['watchThresholds']>({
     cpu: 85,
     memory: 85,
@@ -153,22 +154,9 @@ export default function App() {
   const [visionStatusNote, setVisionStatusNote] = useState<string>('');
   const [isAnalyzingVision, setIsAnalyzingVision] = useState(false);
 
-  // Modals & Security PIN Gate
+  // Modals
   const [isTerminalOpen, setIsTerminalOpen] = useState(false);
   const [isMemoryOpen, setIsMemoryOpen] = useState(false);
-  const [securityStatus, setSecurityStatus] = useState<SecurityStatus>({
-    locked: false,
-    pinConfigured: false,
-    envPinActive: false,
-    pendingCount: 0,
-  });
-  const [pendingPinActions, setPendingPinActions] = useState<PendingPinAction[]>([]);
-  const [isPinModalOpen, setIsPinModalOpen] = useState(false);
-  const [pinModalMode, setPinModalMode] = useState<'setup' | 'unlock'>('setup');
-  const [pinInput, setPinInput] = useState('');
-  const [inlinePinInputs, setInlinePinInputs] = useState<Record<string, string>>({});
-  const [pinError, setPinError] = useState('');
-  const [isSubmittingPin, setIsSubmittingPin] = useState(false);
 
   const currentAudioRef = useRef<HTMLAudioElement | null>(null);
   const speechUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
@@ -384,6 +372,7 @@ export default function App() {
       if (res.data.preferences?.watchThresholds) {
         setThresholds(res.data.preferences.watchThresholds);
       }
+      setAutoLearningEnabled(res.data.preferences?.autoLearningEnabled !== false);
     }
   }, []);
 
@@ -407,24 +396,6 @@ export default function App() {
     );
     if (res.ok && res.data) {
       setAnticipatedIntent(res.data.intent || null);
-    }
-  }, []);
-
-  const fetchSecurityState = useCallback(async () => {
-    const [statusRes, pendingRes] = await Promise.all([
-      safeFetchJson<SecurityStatus & { status?: string }>('/api/security/status'),
-      safeFetchJson<{ pending?: PendingPinAction[] }>('/api/security/pending'),
-    ]);
-    if (statusRes.ok && statusRes.data) {
-      setSecurityStatus({
-        locked: Boolean(statusRes.data.locked),
-        pinConfigured: Boolean(statusRes.data.pinConfigured),
-        envPinActive: Boolean(statusRes.data.envPinActive),
-        pendingCount: Number(statusRes.data.pendingCount || 0),
-      });
-    }
-    if (pendingRes.ok && pendingRes.data) {
-      setPendingPinActions(pendingRes.data.pending || []);
     }
   }, []);
 
@@ -462,7 +433,6 @@ export default function App() {
     fetchTelemetry();
     fetchPendingDrafts();
     fetchPredictiveIntent();
-    fetchSecurityState();
     fetchSkills();
 
     const telemetryInterval = setInterval(fetchTelemetry, 6000);
@@ -508,7 +478,6 @@ export default function App() {
     fetchWeather,
     fetchPendingDrafts,
     fetchPredictiveIntent,
-    fetchSecurityState,
     fetchSkills,
     playSpeech,
     commanderTitle,
@@ -615,12 +584,7 @@ export default function App() {
   const runOsAction = async (action: string, params: Record<string, any> = {}) => {
     setControlFeedback('Executing...');
     const res = await executeViaBridge('os_control', { action, ...params });
-    if (res?.status === 'pin_required') {
-      await fetchSecurityState();
-      setControlFeedback(res.message || 'Security PIN required.');
-    } else {
-      setControlFeedback(res?.message || res?.error || `Action '${action}' completed.`);
-    }
+    setControlFeedback(res?.message || res?.error || `Action '${action}' completed.`);
     return res;
   };
 
@@ -632,29 +596,8 @@ export default function App() {
       body: JSON.stringify({ draftId: draft.id }),
     });
 
-    if (res.data?.status === 'pin_required') {
-      await fetchSecurityState();
-      const pinMsg: Message = {
-        id: `mail-pin-${Date.now()}`,
-        role: 'assistant',
-        content:
-          res.data?.message ||
-          `Security Lock active: enter your PIN to send email to ${draft.to}, ${commanderTitle}.`,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        commanderTitle,
-        modelUsed: 'Security PIN Gate',
-        isProactiveAlert: true,
-      };
-      setMessages((prev) => [...prev, pinMsg]);
-      if (!isAudioMutedRef.current) {
-        playSpeech(pinMsg.id, pinMsg.content);
-      }
-      return;
-    }
-
     await fetchPendingDrafts();
     await fetchPredictiveIntent();
-    await fetchSecurityState();
 
     const msg: Message = {
       id: `mail-ok-${Date.now()}`,
@@ -817,130 +760,35 @@ export default function App() {
     e.target.value = '';
   };
 
-  // Security Lock & PIN Gate Handlers
-  const handleToggleSecurityLock = async () => {
-    setPinError('');
-    if (securityStatus.locked) {
-      setPinModalMode('unlock');
-      setPinInput('');
-      setIsPinModalOpen(true);
-      return;
-    }
-
-    if (!securityStatus.pinConfigured) {
-      setPinModalMode('setup');
-      setPinInput('');
-      setIsPinModalOpen(true);
-      return;
-    }
-
-    const res = await safeFetchJson<any>('/api/security/toggle', {
+  // Autonomous Daily Self-Learning Controls
+  const handleToggleAutoLearning = async () => {
+    const next = !autoLearningEnabled;
+    setAutoLearningEnabled(next);
+    await safeFetchJson('/api/memory/preference', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ lock: true }),
+      body: JSON.stringify({ autoLearningEnabled: next }),
     });
-    if (res.ok && res.data) {
-      await fetchSecurityState();
-    } else if (res.data?.pinRequiredToSetup) {
-      setPinModalMode('setup');
-      setPinInput('');
-      setIsPinModalOpen(true);
-    }
+    fetchMemory();
   };
 
-  const handleSubmitPinModal = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanPin = pinInput.trim();
-    if (!cleanPin) return;
-    setIsSubmittingPin(true);
-    setPinError('');
+  const handleConsolidateLearning = async () => {
+    if (isConsolidatingLearning) return;
+    setIsConsolidatingLearning(true);
     try {
-      if (pinModalMode === 'setup') {
-        const res = await safeFetchJson<any>('/api/security/setup-pin', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ pin: cleanPin, lock: true }),
-        });
-        if (!res.ok || res.data?.status === 'error') {
-          setPinError(res.data?.error || res.error || 'Unable to set Security PIN.');
-          return;
-        }
+      const res = await safeFetchJson<{ memory?: MemoryState }>('/api/learning/consolidate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      if (res.ok && res.data?.memory) {
+        setMemoryState(res.data.memory);
       } else {
-        const res = await safeFetchJson<any>('/api/security/toggle', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ lock: false, pin: cleanPin }),
-        });
-        if (!res.ok || res.data?.status === 'error') {
-          setPinError(res.data?.error || res.error || 'Invalid Security PIN.');
-          return;
-        }
+        await fetchMemory();
       }
-      setPinInput('');
-      setIsPinModalOpen(false);
-      await fetchSecurityState();
     } finally {
-      setIsSubmittingPin(false);
+      setIsConsolidatingLearning(false);
     }
-  };
-
-  const handleAuthorizePendingPin = async (actionId: string, providedPin?: string) => {
-    const cleanPin = (providedPin ?? inlinePinInputs[actionId] ?? '').trim();
-    if (!cleanPin) return;
-
-    const res = await safeFetchJson<any>('/api/security/verify-pin', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pin: cleanPin, pendingActionId: actionId }),
-    });
-
-    if (!res.ok || res.data?.status === 'error') {
-      const errMsg: Message = {
-        id: `pin-err-${Date.now()}`,
-        role: 'assistant',
-        content: res.data?.error || res.error || `Security PIN rejected, ${commanderTitle}.`,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        commanderTitle,
-        modelUsed: 'Security PIN Gate',
-        isProactiveAlert: true,
-      };
-      setMessages((prev) => [...prev, errMsg]);
-      return;
-    }
-
-    setInlinePinInputs((prev) => {
-      const next = { ...prev };
-      delete next[actionId];
-      return next;
-    });
-
-    await fetchPendingDrafts();
-    await fetchSecurityState();
-
-    const okMsg: Message = {
-      id: `pin-ok-${Date.now()}`,
-      role: 'assistant',
-      content:
-        res.data?.result?.message ||
-        res.data?.result?.stdout ||
-        `PIN verified. Authorized sensitive action (${res.data?.executed?.summary || 'completed'}), ${commanderTitle}.`,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      commanderTitle,
-      modelUsed: 'Security PIN Gate',
-    };
-    setMessages((prev) => [...prev, okMsg]);
-    if (!isAudioMutedRef.current) {
-      playSpeech(okMsg.id, okMsg.content);
-    }
-  };
-
-  const handleCancelPendingPin = async (actionId: string) => {
-    await safeFetchJson('/api/security/cancel', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pendingActionId: actionId }),
-    });
-    await fetchSecurityState();
   };
 
   const dismissPredictiveIntent = async (id: string) => {
@@ -1019,61 +867,6 @@ export default function App() {
       if (!isAudioMutedRef.current) {
         playSpeech(msgId, reply);
       }
-      return;
-    }
-
-    const pinUnlockMatch = text.match(/^(?:unlock\s+(?:with\s+)?pin)\s*[:=]?\s*(\S+)$/i);
-    if (pinUnlockMatch) {
-      setInputDirective('');
-      const res = await safeFetchJson<any>('/api/security/toggle', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ lock: false, pin: pinUnlockMatch[1] }),
-      });
-      await fetchSecurityState();
-      const replyMsg: Message = {
-        id: `pin-unlock-${Date.now()}`,
-        role: 'assistant',
-        content: res.ok
-          ? res.data?.message || `Security Lock disarmed, ${commanderTitle}.`
-          : res.data?.error || 'Invalid Security PIN.',
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        commanderTitle,
-        modelUsed: 'Security PIN Gate',
-        isProactiveAlert: !res.ok,
-      };
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `msg-pin-${Date.now()}`,
-          role: 'user',
-          content: 'Unlock PIN ••••',
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          commanderTitle,
-        },
-        replyMsg,
-      ]);
-      if (!isAudioMutedRef.current) {
-        playSpeech(replyMsg.id, replyMsg.content);
-      }
-      return;
-    }
-
-    const pinMatch = text.match(/^(?:authorize\s+pin|verify\s+pin|pin)\s*[:=]?\s*(\S+)$/i);
-    if (pinMatch) {
-      setInputDirective('');
-      const targetId = pendingPinActions[0]?.id || '';
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `msg-pin-${Date.now()}`,
-          role: 'user',
-          content: 'PIN ••••',
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          commanderTitle,
-        },
-      ]);
-      await handleAuthorizePendingPin(targetId, pinMatch[1]);
       return;
     }
 
@@ -1182,7 +975,6 @@ export default function App() {
 
       fetchMemory();
       fetchPredictiveIntent();
-      fetchSecurityState();
     } catch (err: any) {
       const errMsg: Message = {
         id: `err-${Date.now()}`,
@@ -1217,9 +1009,6 @@ export default function App() {
     if (!res.ok) {
       return { status: 'error', error: res.error || 'Terminal request failed' };
     }
-    if (res.data?.result?.status === 'pin_required') {
-      await fetchSecurityState();
-    }
     return res.data?.result;
   };
 
@@ -1242,7 +1031,7 @@ export default function App() {
     return last?.content || 'Standing by.';
   }, [messages]);
 
-  const pendingAttentionCount = pendingDrafts.length + pendingPinActions.length;
+  const pendingAttentionCount = pendingDrafts.length;
   const hw = osCapabilities.hardwareControls;
 
   return (
@@ -1274,7 +1063,6 @@ export default function App() {
               setIsAudioMuted(next);
               if (next) handleBargeIn();
             }}
-            securityLocked={securityStatus.locked}
             latestReply={latestAssistantReply}
             inputDirective={inputDirective}
             onInputChange={setInputDirective}
@@ -1342,19 +1130,11 @@ export default function App() {
             </button>
 
             <button
-              onClick={handleToggleSecurityLock}
-              className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
-                securityStatus.locked
-                  ? 'bg-amber-950/60 border-amber-400/50 text-amber-300'
-                  : 'bg-slate-900/80 border-slate-700/80 text-slate-300 hover:border-cyan-400/50'
-              }`}
-              title={securityStatus.locked ? 'PIN Lock Armed — Click to unlock' : 'Arm Security PIN Lock'}
+              onClick={() => setIsMemoryOpen(true)}
+              className="p-1.5 rounded-lg border bg-slate-900/80 border-slate-700/80 text-cyan-300 hover:border-cyan-400/60 transition-colors cursor-pointer"
+              title={`Adaptive Memory · ${memoryState?.learnedFacts?.length || 0} learned fact(s)`}
             >
-              {securityStatus.locked ? (
-                <Lock className="w-3.5 h-3.5 text-amber-300" />
-              ) : (
-                <Unlock className="w-3.5 h-3.5" />
-              )}
+              <Brain className="w-3.5 h-3.5" />
             </button>
 
             <button
@@ -1531,54 +1311,6 @@ export default function App() {
               </div>
             </div>
           )}
-
-          {/* Security PIN Gate Cards (Always surfaced cleanly without digging) */}
-          {pendingPinActions.map((pinAct) => (
-            <div
-              key={pinAct.id}
-              className="rounded-xl p-2.5 border border-amber-400/60 bg-amber-950/55 text-amber-100 space-y-2"
-            >
-              <div className="flex items-start space-x-2">
-                <KeyRound className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
-                <div className="min-w-0">
-                  <div className="font-mono text-[10px] font-bold uppercase text-amber-300">
-                    PIN Required ({pinAct.category})
-                  </div>
-                  <p className="text-[11px] font-mono text-white truncate">{pinAct.summary}</p>
-                </div>
-              </div>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  handleAuthorizePendingPin(pinAct.id);
-                }}
-                className="flex items-center gap-1.5"
-              >
-                <input
-                  type="password"
-                  value={inlinePinInputs[pinAct.id] || ''}
-                  onChange={(e) =>
-                    setInlinePinInputs((prev) => ({ ...prev, [pinAct.id]: e.target.value }))
-                  }
-                  placeholder="PIN..."
-                  className="flex-1 bg-slate-950/90 border border-amber-400/40 rounded-lg px-2 py-1 text-xs font-mono text-slate-100 focus:outline-none focus:border-amber-300"
-                />
-                <button
-                  type="submit"
-                  className="px-2.5 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 font-mono text-[10px] font-bold rounded-lg cursor-pointer"
-                >
-                  Authorize
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleCancelPendingPin(pinAct.id)}
-                  className="px-2 py-1 bg-slate-900 text-red-300 border border-red-500/30 font-mono text-[10px] rounded-lg cursor-pointer"
-                >
-                  Cancel
-                </button>
-              </form>
-            </div>
-          ))}
 
           {/* Email Confirmation Gate Cards (Always surfaced when pending) */}
           {pendingDrafts.map((draft) => (
@@ -2050,6 +1782,51 @@ export default function App() {
                       </button>
                     </div>
 
+                    {/* Daily Self-Learning Engine */}
+                    <div className="bg-slate-900/70 border border-cyan-500/20 rounded-xl p-2.5 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <div className="text-slate-200 flex items-center space-x-1.5">
+                            <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
+                            <span>Daily Self-Learning</span>
+                          </div>
+                          <div className="text-[10px] text-slate-400 mt-0.5 flex items-center space-x-2">
+                            <span>{memoryState?.learnedFacts?.length || 0} facts</span>
+                            <span className="text-amber-300 flex items-center space-x-0.5">
+                              <Flame className="w-3 h-3" />
+                              <span>{memoryState?.learningStats?.streakDays || 0}d streak</span>
+                            </span>
+                          </div>
+                        </div>
+                        <button
+                          onClick={handleToggleAutoLearning}
+                          className={`px-2.5 py-1 rounded-lg border cursor-pointer text-[11px] ${
+                            autoLearningEnabled
+                              ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                              : 'bg-slate-950 border-slate-700 text-slate-400'
+                          }`}
+                        >
+                          {autoLearningEnabled ? 'Active' : 'Paused'}
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          onClick={handleConsolidateLearning}
+                          disabled={isConsolidatingLearning}
+                          className="flex-1 py-1.5 px-2 rounded-lg bg-cyan-950/60 hover:bg-cyan-900/60 border border-cyan-500/30 text-cyan-200 flex items-center justify-center space-x-1 text-[10px] cursor-pointer"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${isConsolidatingLearning ? 'animate-spin' : ''}`} />
+                          <span>{isConsolidatingLearning ? 'Synthesizing...' : 'Learn Now'}</span>
+                        </button>
+                        <button
+                          onClick={() => setIsMemoryOpen(true)}
+                          className="py-1.5 px-2.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 text-[10px] cursor-pointer"
+                        >
+                          View Journal
+                        </button>
+                      </div>
+                    </div>
+
                     <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-2.5 space-y-2">
                       <div className="flex items-center justify-between text-[11px]">
                         <span className="text-slate-300">CPU Alert Threshold</span>
@@ -2129,6 +1906,22 @@ export default function App() {
           );
           if (res.ok && res.data?.memory) setMemoryState(res.data.memory);
         }}
+        onTeachFact={async (content: string, category: LearningCategory) => {
+          const res = await safeFetchJson<{ memory: MemoryState }>('/api/learning/fact', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ content, category }),
+          });
+          if (res.ok && res.data?.memory) setMemoryState(res.data.memory);
+        }}
+        onDeleteLearnedFact={async (id: string) => {
+          const res = await safeFetchJson<{ memory: MemoryState }>(
+            `/api/learning/fact/${encodeURIComponent(id)}`,
+            { method: 'DELETE' }
+          );
+          if (res.ok && res.data?.memory) setMemoryState(res.data.memory);
+        }}
+        onConsolidateLearning={handleConsolidateLearning}
         onClearMemory={async () => {
           const res = await safeFetchJson<{ memory: MemoryState }>('/api/memory', {
             method: 'DELETE',
@@ -2136,64 +1929,6 @@ export default function App() {
           if (res.ok && res.data?.memory) setMemoryState(res.data.memory);
         }}
       />
-
-      {/* Security Lock / PIN Modal */}
-      {isPinModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
-          <div className="w-full max-w-sm bg-slate-950 border border-amber-400/40 rounded-2xl shadow-2xl overflow-hidden">
-            <div className="flex items-center justify-between px-4 py-3 bg-slate-900 border-b border-amber-500/20">
-              <div className="flex items-center space-x-2">
-                <KeyRound className="w-4 h-4 text-amber-300" />
-                <span className="font-mono text-xs uppercase tracking-wider text-amber-300 font-semibold">
-                  {pinModalMode === 'setup' ? 'Configure Security PIN' : 'Verify PIN to Unlock'}
-                </span>
-              </div>
-              <button
-                onClick={() => setIsPinModalOpen(false)}
-                className="text-slate-400 hover:text-red-400 p-1 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <form onSubmit={handleSubmitPinModal} className="p-4 space-y-3">
-              <p className="text-xs text-slate-300 leading-relaxed">
-                {pinModalMode === 'setup'
-                  ? 'Set a 4–32 character Security PIN to gate destructive terminal commands, outbound emails, and file modifications.'
-                  : 'Enter your Security PIN to disarm the sensitive-action gate.'}
-              </p>
-              <input
-                type="password"
-                autoFocus
-                value={pinInput}
-                onChange={(e) => setPinInput(e.target.value)}
-                placeholder={pinModalMode === 'setup' ? 'Create Security PIN...' : 'Enter Security PIN...'}
-                className="w-full bg-slate-900 border border-amber-500/30 rounded-xl px-3 py-2 text-sm font-mono text-slate-100 focus:outline-none focus:border-amber-400"
-              />
-              {pinError && <p className="text-xs font-mono text-red-400">{pinError}</p>}
-              <div className="flex justify-end space-x-2">
-                <button
-                  type="button"
-                  onClick={() => setIsPinModalOpen(false)}
-                  className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-slate-300 font-mono text-xs rounded-lg border border-slate-700 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={!pinInput.trim() || isSubmittingPin}
-                  className="px-3.5 py-1.5 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-mono text-xs font-bold rounded-lg cursor-pointer"
-                >
-                  {isSubmittingPin
-                    ? 'Verifying...'
-                    : pinModalMode === 'setup'
-                    ? 'Save & Arm'
-                    : 'Unlock'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

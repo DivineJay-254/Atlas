@@ -136,7 +136,6 @@ export interface AgentBridgeStatus {
   isChromebook?: boolean;
   capabilities?: string[];
   osCapabilities?: OsCapabilities;
-  securityLocked?: boolean;
   rollbackCount?: number;
   lastChecked: string;
 }
@@ -149,7 +148,6 @@ export interface BridgeHandshakePayload {
   isChromebook: boolean;
   capabilities: string[];
   osCapabilities: OsCapabilities;
-  securityLocked: boolean;
   rollbackCount: number;
   openWindows: string[];
   timestamp: string;
@@ -160,7 +158,7 @@ export type AtlasModelId = 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite';
 export interface MemoryPreferences {
   commanderTitle: 'Sir' | 'Madam';
   atlasModel?: AtlasModelId;
-  securityLocked?: boolean;
+  autoLearningEnabled?: boolean;
   watchThresholds: {
     cpu: number;
     memory: number;
@@ -168,19 +166,33 @@ export interface MemoryPreferences {
   };
 }
 
-export interface SecurityStatus {
-  locked: boolean;
-  pinConfigured: boolean;
-  envPinActive: boolean;
-  pendingCount: number;
+export type LearningCategory = 'preference' | 'habit' | 'workflow' | 'fact' | 'correction';
+
+export interface LearnedFact {
+  id: string;
+  category: LearningCategory;
+  content: string;
+  confidence: number;
+  reinforcementCount: number;
+  source: 'auto' | 'daily_reflection' | 'user';
+  learnedAt: string;
+  lastReinforcedAt: string;
 }
 
-export interface PendingPinAction {
-  id: string;
-  toolName: string;
-  category: 'terminal' | 'email' | 'files' | 'system';
+export interface DailyReflection {
+  date: string;
   summary: string;
-  createdAt: string;
+  keyLearnings: string[];
+  topTopics: string[];
+  interactionCount: number;
+  synthesizedAt: string;
+}
+
+export interface LearningStats {
+  totalLearnedFacts: number;
+  streakDays: number;
+  lastLearnedDate: string | null;
+  lastConsolidatedAt: string | null;
 }
 
 export interface MemoryState {
@@ -205,6 +217,9 @@ export interface MemoryState {
     cpu: number;
     memory: number;
   }>;
+  learnedFacts: LearnedFact[];
+  dailyReflections: DailyReflection[];
+  learningStats: LearningStats;
 }
 
 export interface PredictiveIntent {

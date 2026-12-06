@@ -2,7 +2,7 @@
   "preferences": {
     "commanderTitle": "Sir",
     "atlasModel": "gemini-4-hydrogen",
-    "securityLocked": false,
+    "autoLearningEnabled": true,
     "watchThresholds": {
       "cpu": 85,
       "memory": 85,
@@ -17,5 +17,13 @@
     }
   ],
   "directives": [],
-  "diagnostics": []
+  "diagnostics": [],
+  "learnedFacts": [],
+  "dailyReflections": [],
+  "learningStats": {
+    "totalLearnedFacts": 0,
+    "streakDays": 0,
+    "lastLearnedDate": null,
+    "lastConsolidatedAt": null
+  }
 }
