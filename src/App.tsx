@@ -1293,6 +1293,7 @@ export default function App() {
           isMicActive={voice.isMicActive}
           isAwakeWindow={voice.isAwakeWindow}
           isBusy={status === 'COMPUTING'}
+          isSpeaking={status === 'SPEAKING'}
           audioLevel={voice.audioLevel}
           onToggleMic={voice.toggleMic}
         />
