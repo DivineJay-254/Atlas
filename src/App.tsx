@@ -21,8 +21,6 @@ import {
   Unlock,
   KeyRound,
   Undo2,
-  Mic,
-  MicOff,
   PictureInPicture2,
   ChevronDown,
   ChevronUp,
@@ -46,6 +44,7 @@ import { DirectivesFeed } from './components/DirectivesFeed';
 import { TerminalDrawer } from './components/TerminalDrawer';
 import { MemoryModal } from './components/MemoryModal';
 import { PipMiniHud } from './components/PipMiniHud';
+import { FloatingRobot } from './components/FloatingRobot';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { useVoiceEngine } from './hooks/useVoiceEngine';
@@ -78,6 +77,7 @@ export default function App() {
 
   // Floating HUD Drawer & Pop-Out PiP state
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [isHudRevealed, setIsHudRevealed] = useState(false);
   const [activeTab, setActiveTab] = useState<DrawerTab>('feed');
   const [pipContainer, setPipContainer] = useState<HTMLElement | null>(null);
   const [pipNotice, setPipNotice] = useState<string>('');
@@ -1288,12 +1288,26 @@ export default function App() {
           pipContainer
         )}
 
-      {/* Compact Floating HUD Card (~348px primary pill/card overlay) */}
-      <div
-        className={`w-[348px] max-w-[calc(100vw-24px)] rounded-3xl border border-cyan-500/30 bg-slate-950/82 backdrop-blur-2xl shadow-[0_24px_80px_rgba(0,0,0,0.72)] overflow-hidden transition-all duration-300 ${
-          isElectron ? 'ring-1 ring-cyan-400/20' : 'glow-cyan'
-        }`}
-      >
+      {/* Floating Atlas: 3D robot in front, HUD panel revealed behind it */}
+      <div className="group relative w-[348px] max-w-[calc(100vw-24px)]">
+        <FloatingRobot
+          isMicActive={voice.isMicActive}
+          isAwakeWindow={voice.isAwakeWindow}
+          isBusy={status === 'COMPUTING'}
+          audioLevel={voice.audioLevel}
+          isRevealed={isHudRevealed}
+          onToggleMic={voice.toggleMic}
+          onToggleReveal={() => setIsHudRevealed((v) => !v)}
+        />
+        <div
+          className={`absolute inset-x-0 top-40 rounded-3xl border border-cyan-500/30 bg-slate-950/82 backdrop-blur-2xl shadow-[0_24px_80px_rgba(0,0,0,0.72)] overflow-hidden transition-all duration-300 ${
+            isElectron ? 'ring-1 ring-cyan-400/20' : 'glow-cyan'
+          } ${
+            isHudRevealed || status === 'COMPUTING' || status === 'SPEAKING'
+              ? 'opacity-100 translate-y-0 pointer-events-auto'
+              : 'opacity-0 translate-y-3 pointer-events-none group-hover:opacity-100 group-hover:translate-y-0 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:translate-y-0 group-focus-within:pointer-events-auto'
+          }`}
+        >
         {/* Top Compact Utility Strip (Draggable in Electron) */}
         <div className="electron-drag px-3.5 py-2.5 bg-slate-900/75 border-b border-cyan-500/15 flex items-center justify-between gap-2">
           <div className="flex items-center space-x-2 min-w-0">
@@ -1387,45 +1401,8 @@ export default function App() {
             </div>
           )}
 
-          {/* Orb + Waveform + Honorific + Speaker */}
+          {/* Waveform + Honorific + Speaker */}
           <div className="flex items-center gap-3">
-            <div className="relative w-16 h-16 flex items-center justify-center shrink-0">
-              <div
-                className={`absolute inset-0 rounded-full border border-dashed border-cyan-400/40 ${
-                  status === 'COMPUTING' ? 'animate-spin border-amber-400/70' : 'animate-[spin_18s_linear_infinite]'
-                }`}
-              />
-              <div
-                className="absolute inset-1 rounded-full border border-cyan-400/30 transition-transform duration-150"
-                style={{
-                  transform: voice.isMicActive ? `scale(${1 + voice.audioLevel * 0.0025})` : undefined,
-                }}
-              />
-              <button
-                onClick={voice.toggleMic}
-                aria-label={voice.isMicActive ? 'Mute microphone' : 'Activate voice'}
-                className={`absolute inset-2 z-10 rounded-full border-2 transition-all cursor-pointer ${
-                  voice.isMicActive
-                    ? voice.isAwakeWindow
-                      ? 'border-emerald-400 glow-cyan-sm'
-                      : 'border-cyan-400 glow-cyan-sm'
-                    : 'border-slate-700 hover:border-cyan-400/60'
-                }`}
-                title={voice.isMicActive ? 'Mic active — tap to mute or say "shut up"' : 'Tap to activate mic'}
-              >
-                <span className="absolute inset-0 overflow-hidden rounded-full bg-slate-900">
-                  <img
-                    src="/assets/atlas/atlas-face.jpg"
-                    alt="Atlas"
-                    className="w-full h-full object-cover object-[50%_30%] scale-125"
-                  />
-                </span>
-                <span className="absolute -bottom-0.5 -right-0.5 flex items-center justify-center w-5 h-5 rounded-full bg-slate-950 border border-cyan-500/40 text-cyan-300">
-                  {voice.isMicActive ? <Mic className="w-3 h-3" /> : <MicOff className="w-3 h-3 text-slate-400" />}
-                </span>
-              </button>
-            </div>
-
             <div className="flex-1 min-w-0 space-y-1.5">
               <div className="flex items-center justify-between gap-1">
                 <span
@@ -2104,6 +2081,7 @@ export default function App() {
             </motion.div>
           )}
         </AnimatePresence>
+        </div>
       </div>
 
       {/* Modals for Shell & Long-Term Memory */}

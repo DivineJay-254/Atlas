@@ -27,6 +27,16 @@
   box-shadow: 0 0 20px -3px rgba(6, 182, 212, 0.45);
 }
 
+@keyframes atlas-float {
+  0%,
+  100% {
+    transform: translateY(0) rotate(-1.5deg);
+  }
+  50% {
+    transform: translateY(-10px) rotate(1.5deg);
+  }
+}
+
 .glow-cyan-sm {
   box-shadow: 0 0 10px -2px rgba(6, 182, 212, 0.35);
 }
