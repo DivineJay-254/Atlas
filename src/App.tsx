@@ -48,6 +48,7 @@ import { MemoryModal } from './components/MemoryModal';
 import { PipMiniHud } from './components/PipMiniHud';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { AtlasRobotAvatar } from './components/AtlasRobotAvatar';
 import { useVoiceEngine } from './hooks/useVoiceEngine';
 import { useBridgeSocket } from './hooks/useBridgeSocket';
 import { safeFetchJson } from './utils/safeFetchJson';
@@ -78,6 +79,7 @@ export default function App() {
   // Floating HUD Drawer & Pop-Out PiP state
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<DrawerTab>('feed');
+  const [previewState, setPreviewState] = useState<'IDLE' | 'LISTENING' | 'COMPUTING' | 'SPEAKING' | null>(null);
   const [pipContainer, setPipContainer] = useState<HTMLElement | null>(null);
   const [pipNotice, setPipNotice] = useState<string>('');
   const pipWindowRef = useRef<Window | null>(null);
@@ -1034,11 +1036,519 @@ export default function App() {
   const pendingAttentionCount = pendingDrafts.length;
   const hw = osCapabilities.hardwareControls;
 
+  const liveEffectiveStatus: 'IDLE' | 'LISTENING' | 'COMPUTING' | 'SPEAKING' =
+    status !== 'IDLE'
+      ? status
+      : voice.isMicActive && voice.isAwakeWindow
+      ? 'LISTENING'
+      : 'IDLE';
+
+  const displayedStatus = previewState ?? liveEffectiveStatus;
+
+  const stateLabel =
+    displayedStatus === 'SPEAKING'
+      ? 'Speaking'
+      : displayedStatus === 'COMPUTING'
+      ? 'Thinking'
+      : displayedStatus === 'LISTENING'
+      ? 'Listening'
+      : voice.isMicActive
+      ? 'Standby · Wake Ready'
+      : 'Idle';
+
+  const platformLabel = osCapabilities.isChromebook
+    ? 'Chromebook'
+    : osCapabilities.platform === 'darwin'
+    ? 'macOS'
+    : osCapabilities.platform === 'win32'
+    ? 'Windows'
+    : osCapabilities.osLabel;
+
+  const handleAvatarClick = () => {
+    setPreviewState(null);
+    if (status === 'SPEAKING') {
+      handleBargeIn();
+    } else {
+      voice.toggleMic();
+    }
+  };
+
+  // Shared Drawer Content (Feed, Controls, Skills, Settings)
+  const renderDrawerBody = (maxHeightClass: string) => (
+    <>
+      <div className="px-3 pt-2.5 pb-2 flex items-center gap-1 border-b border-cyan-500/15">
+        {(
+          [
+            { id: 'feed', label: 'Feed', icon: MessageSquare },
+            { id: 'controls', label: 'Controls', icon: Sliders },
+            { id: 'skills', label: 'Skills', icon: Wrench },
+            { id: 'settings', label: 'Settings', icon: Settings },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              onClick={() => setActiveTab(tab.id)}
+              className={`flex-1 py-1.5 px-2 rounded-lg font-mono text-[11px] font-medium flex items-center justify-center space-x-1 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                active
+                  ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/40'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/80'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className={`p-3.5 ${maxHeightClass} overflow-y-auto space-y-3`}>
+        {activeTab === 'feed' && (
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap gap-1.5 font-mono text-[10px]">
+              <button
+                onClick={() => handleSendDirective('Activate Morning Briefing')}
+                className="px-2.5 py-1 rounded-lg bg-cyan-950/50 hover:bg-cyan-900/60 border border-cyan-500/35 text-cyan-200 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Briefing
+              </button>
+              <button
+                onClick={() => handleSendDirective('Activate Work Protocol')}
+                className="px-2.5 py-1 rounded-lg bg-sky-950/50 hover:bg-sky-900/60 border border-sky-500/35 text-sky-200 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Work Focus
+              </button>
+              <button
+                onClick={() => {
+                  const frame = isScreenSharing ? captureFrameFromVideo() : latestSnapshotPreview;
+                  if (frame) analyzeScreenFrame(frame, false);
+                  else toggleScreenShare();
+                }}
+                disabled={isAnalyzingVision}
+                className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-cyan-300 flex items-center space-x-1 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {isScreenSharing ? <Eye className="w-3 h-3" /> : <Monitor className="w-3 h-3" />}
+                <span>{isAnalyzingVision ? 'Scanning...' : isScreenSharing ? 'Analyze' : 'Vision'}</span>
+              </button>
+              <button
+                onClick={() => fileInputRef.current?.click()}
+                className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 flex items-center space-x-1 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Upload className="w-3 h-3" />
+                <span>Frame</span>
+              </button>
+              {isScreenSharing && (
+                <button
+                  onClick={() => setAutoVisionWatch((v) => !v)}
+                  className={`px-2.5 py-1 rounded-lg border flex items-center space-x-1 cursor-pointer whitespace-nowrap shrink-0 ${
+                    autoVisionWatch
+                      ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                      : 'bg-slate-900 border-slate-700 text-slate-400'
+                  }`}
+                >
+                  {autoVisionWatch ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                  <span>Auto</span>
+                </button>
+              )}
+            </div>
+
+            {visionStatusNote && (
+              <div className="flex items-center justify-between text-[10px] font-mono text-cyan-300 bg-slate-900/70 px-2.5 py-1 rounded-lg border border-cyan-500/20">
+                <span className="truncate">{visionStatusNote}</span>
+                {latestSnapshotPreview && (
+                  <button
+                    onClick={() => setLatestSnapshotPreview(null)}
+                    className="text-slate-400 hover:text-red-400 ml-2 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            )}
+
+            <DirectivesFeed
+              messages={messages}
+              onPlaySpeech={playSpeech}
+              playingAudioId={playingAudioId}
+            />
+          </div>
+        )}
+
+        {activeTab === 'controls' && (
+          <div className="space-y-3 text-xs">
+            <div className="flex items-center justify-between bg-slate-900/75 border border-slate-800 rounded-xl px-3 py-2 font-mono text-[10px]">
+              <span className="text-slate-300 flex items-center space-x-1.5">
+                <Laptop className="w-3.5 h-3.5 text-cyan-400" />
+                <span>{osCapabilities.osLabel}</span>
+              </span>
+              <button
+                onClick={refreshBridge}
+                className="text-cyan-300 hover:text-cyan-200 cursor-pointer"
+              >
+                {bridgeStatus.wsConnected ? 'WS Linked' : 'Sync'}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 font-mono text-[11px] tabular-nums">
+              <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-2.5">
+                <div className="flex items-center justify-between text-slate-400 text-[10px]">
+                  <span className="flex items-center space-x-1">
+                    <Cpu className="w-3 h-3 text-cyan-400" />
+                    <span>CPU</span>
+                  </span>
+                  <span className="text-cyan-300 font-bold">
+                    {systemSpecs?.cpu?.usage_percent ?? '--'}%
+                  </span>
+                </div>
+                <div className="text-[10px] text-slate-400 mt-1 truncate">
+                  RAM {systemSpecs?.memory?.used_gb ?? '--'}/{systemSpecs?.memory?.total_gb ?? '--'} GB
+                </div>
+              </div>
+
+              <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-2.5">
+                <div className="flex items-center justify-between text-slate-400 text-[10px]">
+                  <span className="flex items-center space-x-1">
+                    <HardDrive className="w-3 h-3 text-emerald-400" />
+                    <span>DISK</span>
+                  </span>
+                  <span className="text-emerald-300 font-bold">
+                    {systemSpecs?.disk?.usage_percent ?? '--'}%
+                  </span>
+                </div>
+                <div className="text-[10px] text-slate-400 mt-1 truncate">
+                  {systemSpecs?.disk?.free_gb ?? '--'} GB Free
+                </div>
+              </div>
+            </div>
+
+            {hw.volume && (
+              <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-2.5 space-y-1.5 font-mono text-[11px]">
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-300 flex items-center space-x-1.5">
+                    <Volume2 className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>System Volume</span>
+                  </span>
+                  <span className="text-cyan-300 tabular-nums">{volumeLevel}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={volumeLevel}
+                  onChange={(e) => setVolumeLevel(Number(e.target.value))}
+                  onMouseUp={() => void runOsAction('set_volume', { value: volumeLevel })}
+                  onTouchEnd={() => void runOsAction('set_volume', { value: volumeLevel })}
+                  className="w-full accent-cyan-400 cursor-pointer"
+                />
+              </div>
+            )}
+
+            {hw.brightness && (
+              <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-2.5 space-y-1.5 font-mono text-[11px]">
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-300 flex items-center space-x-1.5">
+                    <Sun className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Display Brightness</span>
+                  </span>
+                  <span className="text-amber-300 tabular-nums">{brightnessLevel}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={5}
+                  max={100}
+                  value={brightnessLevel}
+                  onChange={(e) => setBrightnessLevel(Number(e.target.value))}
+                  onMouseUp={() => void runOsAction('set_brightness', { value: brightnessLevel })}
+                  onTouchEnd={() => void runOsAction('set_brightness', { value: brightnessLevel })}
+                  className="w-full accent-amber-400 cursor-pointer"
+                />
+              </div>
+            )}
+
+            {!hw.volume && !hw.brightness && (
+              <div className="rounded-xl bg-slate-900/50 border border-slate-800 px-3 py-2 text-[11px] font-mono text-slate-400">
+                Hardware volume and brightness sliders are hidden in {osCapabilities.osLabel} mode; cloud workflows, Downloads sorting, and browser actions remain active.
+              </div>
+            )}
+
+            {hw.fileOrganization && (
+              <div className="flex items-center gap-2 font-mono text-[11px]">
+                <button
+                  onClick={() => void runOsAction('organize_downloads')}
+                  className="flex-1 py-2 px-2.5 rounded-xl bg-cyan-950/50 hover:bg-cyan-900/60 border border-cyan-500/35 text-cyan-200 flex items-center justify-center space-x-1.5 cursor-pointer"
+                >
+                  <FolderKanban className="w-3.5 h-3.5" />
+                  <span>Organize Downloads</span>
+                </button>
+                <button
+                  onClick={() => void executeViaBridge('undo_last_action', {})}
+                  className="py-2 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 flex items-center space-x-1 cursor-pointer"
+                  title="Undo last reversible file action"
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                  <span>Undo</span>
+                </button>
+              </div>
+            )}
+
+            {hw.powerControl && (
+              <div className="flex items-center gap-2 font-mono text-[11px]">
+                <button
+                  onClick={() => void runOsAction('lock_pc')}
+                  className="flex-1 py-1.5 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-amber-200 flex items-center justify-center space-x-1 cursor-pointer"
+                >
+                  <Lock className="w-3 h-3" />
+                  <span>Lock Screen</span>
+                </button>
+                <button
+                  onClick={() => void runOsAction('sleep_pc')}
+                  className="flex-1 py-1.5 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 flex items-center justify-center space-x-1 cursor-pointer"
+                >
+                  <Power className="w-3 h-3" />
+                  <span>Sleep</span>
+                </button>
+              </div>
+            )}
+
+            {hw.windowManagement && openWindows.length > 0 && (
+              <div className="space-y-1.5">
+                <span className="font-mono text-[10px] uppercase text-slate-400 flex items-center space-x-1">
+                  <AppWindow className="w-3 h-3 text-cyan-400" />
+                  <span>Active Windows</span>
+                </span>
+                <div className="flex flex-wrap gap-1">
+                  {openWindows.slice(0, 6).map((winTitle, idx) => (
+                    <button
+                      key={`${winTitle}-${idx}`}
+                      onClick={() => void executeViaBridge('focus_window', { window_title: winTitle })}
+                      className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[10px] font-mono text-slate-300 truncate max-w-[145px] cursor-pointer"
+                      title={`Focus ${winTitle}`}
+                    >
+                      {winTitle}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {controlFeedback && (
+              <p className="text-[10px] font-mono text-cyan-300 bg-slate-900/80 px-2.5 py-1.5 rounded-lg border border-cyan-500/20">
+                {controlFeedback}
+              </p>
+            )}
+          </div>
+        )}
+
+        {activeTab === 'skills' && (
+          <div className="space-y-3">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!newSkillPrompt.trim()) return;
+                const goal = newSkillPrompt.trim();
+                setNewSkillPrompt('');
+                handleSendDirective(`Synthesize a reusable custom skill to: ${goal}`);
+              }}
+              className="flex items-center gap-1.5"
+            >
+              <input
+                type="text"
+                value={newSkillPrompt}
+                onChange={(e) => setNewSkillPrompt(e.target.value)}
+                placeholder="Describe a custom skill to synthesize..."
+                className="flex-1 bg-slate-900 border border-cyan-500/30 rounded-xl px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+              />
+              <button
+                type="submit"
+                disabled={!newSkillPrompt.trim()}
+                className="px-2.5 py-1.5 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-45 text-slate-950 font-mono text-[10px] font-bold rounded-xl cursor-pointer"
+              >
+                Create
+              </button>
+            </form>
+
+            <div className="space-y-1.5">
+              {customSkills.length > 0 ? (
+                customSkills.map((skill) => (
+                  <div
+                    key={skill.name}
+                    className="bg-slate-900/70 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-mono text-xs text-cyan-300 font-semibold truncate">
+                        {skill.name}
+                      </div>
+                      <p className="text-[11px] text-slate-400 truncate">{skill.description}</p>
+                    </div>
+                    <div className="flex items-center space-x-1 shrink-0">
+                      <button
+                        onClick={() =>
+                          void executeViaBridge('skill_synthesizer', {
+                            action: 'run_skill',
+                            skill_name: skill.name,
+                          })
+                        }
+                        className="p-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 cursor-pointer"
+                        title="Run skill"
+                      >
+                        <Play className="w-3 h-3" />
+                      </button>
+                      <button
+                        onClick={async () => {
+                          await executeViaBridge('skill_synthesizer', {
+                            action: 'delete_skill',
+                            skill_name: skill.name,
+                          });
+                          fetchSkills();
+                        }}
+                        className="p-1.5 rounded-lg bg-slate-950 hover:bg-red-950/50 border border-slate-800 text-slate-400 hover:text-red-300 cursor-pointer"
+                        title="Delete skill"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <p className="text-xs font-mono text-slate-400 text-center py-4">
+                  No synthesized skills registered yet.
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'settings' && (
+          <div className="space-y-3 text-xs font-mono">
+            <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between">
+              <span className="text-slate-300">Reasoning Model</span>
+              <select
+                value={atlasModel}
+                onChange={(e) => handleAtlasModelChange(e.target.value as AtlasModelId)}
+                className="bg-slate-950 border border-cyan-500/30 text-cyan-200 rounded-lg px-2 py-1 text-[11px] focus:outline-none cursor-pointer"
+              >
+                <option value="gemini-4-hydrogen">4-Hydrogen</option>
+                <option value="gemini-3.1-flash-lite">3.1 Flash-Lite</option>
+              </select>
+            </div>
+
+            <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between">
+              <span className="text-slate-300">Always-On Wake (&apos;Atlas&apos;)</span>
+              <button
+                onClick={voice.toggleAlwaysOnWakeWord}
+                className={`px-2.5 py-1 rounded-lg border flex items-center space-x-1 cursor-pointer ${
+                  voice.alwaysOnWakeWord
+                    ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                    : 'bg-slate-950 border-slate-700 text-slate-400'
+                }`}
+              >
+                <Radio className="w-3 h-3" />
+                <span>{voice.alwaysOnWakeWord ? 'Armed' : 'Off'}</span>
+              </button>
+            </div>
+
+            <div className="bg-slate-900/70 border border-cyan-500/20 rounded-xl p-2.5 space-y-2">
+              <div className="flex items-center justify-between">
+                <div>
+                  <div className="text-slate-200 flex items-center space-x-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>Daily Self-Learning</span>
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5 flex items-center space-x-2">
+                    <span>{memoryState?.learnedFacts?.length || 0} facts</span>
+                    <span className="text-amber-300 flex items-center space-x-0.5">
+                      <Flame className="w-3 h-3" />
+                      <span>{memoryState?.learningStats?.streakDays || 0}d streak</span>
+                    </span>
+                  </div>
+                </div>
+                <button
+                  onClick={handleToggleAutoLearning}
+                  className={`px-2.5 py-1 rounded-lg border cursor-pointer text-[11px] ${
+                    autoLearningEnabled
+                      ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                      : 'bg-slate-950 border-slate-700 text-slate-400'
+                  }`}
+                >
+                  {autoLearningEnabled ? 'Active' : 'Paused'}
+                </button>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={handleConsolidateLearning}
+                  disabled={isConsolidatingLearning}
+                  className="flex-1 py-1.5 px-2 rounded-lg bg-cyan-950/60 hover:bg-cyan-900/60 border border-cyan-500/30 text-cyan-200 flex items-center justify-center space-x-1 text-[10px] cursor-pointer"
+                >
+                  <RefreshCw className={`w-3 h-3 ${isConsolidatingLearning ? 'animate-spin' : ''}`} />
+                  <span>{isConsolidatingLearning ? 'Synthesizing...' : 'Learn Now'}</span>
+                </button>
+                <button
+                  onClick={() => setIsMemoryOpen(true)}
+                  className="py-1.5 px-2.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 text-[10px] cursor-pointer"
+                >
+                  View Journal
+                </button>
+              </div>
+            </div>
+
+            <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-2.5 space-y-2">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-slate-300">CPU Alert Threshold</span>
+                <span className="text-cyan-300 tabular-nums">{thresholds.cpu}%</span>
+              </div>
+              <input
+                type="range"
+                min={20}
+                max={98}
+                value={thresholds.cpu}
+                onChange={(e) => handleUpdateThresholds({ ...thresholds, cpu: Number(e.target.value) })}
+                className="w-full accent-cyan-400 cursor-pointer"
+              />
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-slate-300">RAM Alert Threshold</span>
+                <span className="text-blue-300 tabular-nums">{thresholds.memory}%</span>
+              </div>
+              <input
+                type="range"
+                min={20}
+                max={98}
+                value={thresholds.memory}
+                onChange={(e) => handleUpdateThresholds({ ...thresholds, memory: Number(e.target.value) })}
+                className="w-full accent-blue-400 cursor-pointer"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                onClick={() => setIsMemoryOpen(true)}
+                className="py-2 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-cyan-500/30 text-cyan-200 flex items-center justify-center space-x-1.5 cursor-pointer"
+              >
+                <Brain className="w-3.5 h-3.5" />
+                <span>Memory</span>
+              </button>
+              <button
+                onClick={() => setIsTerminalOpen(true)}
+                className="py-2 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-cyan-500/30 text-cyan-200 flex items-center justify-center space-x-1.5 cursor-pointer"
+              >
+                <Terminal className="w-3.5 h-3.5" />
+                <span>{osCapabilities.shellName}</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </>
+  );
+
   return (
     <div
-      className={`min-h-screen w-full flex flex-col items-center justify-center p-3 relative ${
-        isElectron ? 'bg-transparent' : 'bg-[#050714] cyber-grid'
-      }`}
+      className={
+        isElectron
+          ? 'min-h-screen w-full flex flex-col items-center justify-center p-3 relative bg-transparent'
+          : 'min-h-screen w-full obsidian-grid-canvas flex flex-col justify-between relative overflow-x-hidden'
+      }
     >
       <video ref={screenVideoRef} className="hidden" muted playsInline />
       <input
@@ -1076,807 +1586,546 @@ export default function App() {
           pipContainer
         )}
 
-      {/* Compact Floating HUD Card (~348px primary pill/card overlay) */}
-      <div
-        className={`w-[348px] max-w-[calc(100vw-24px)] rounded-3xl border border-cyan-500/30 bg-slate-950/82 backdrop-blur-2xl shadow-[0_24px_80px_rgba(0,0,0,0.72)] overflow-hidden transition-all duration-300 ${
-          isElectron ? 'ring-1 ring-cyan-400/20' : 'glow-cyan'
-        }`}
-      >
-        {/* Top Compact Utility Strip (Draggable in Electron) */}
-        <div className="electron-drag px-3.5 py-2.5 bg-slate-900/75 border-b border-cyan-500/15 flex items-center justify-between gap-2">
-          <div className="flex items-center space-x-2 min-w-0">
-            <div className="w-6 h-6 rounded-lg bg-cyan-500/15 border border-cyan-400/40 flex items-center justify-center shrink-0">
-              <Shield className="w-3.5 h-3.5 text-cyan-300" />
+      {isElectron ? (
+        /* Frameless Transparent Electron Desktop Widget Mode */
+        <div className="w-[360px] max-w-[calc(100vw-24px)] rounded-3xl glass-surface overflow-hidden transition-all duration-300 ring-1 ring-cyan-400/20">
+          <div className="electron-drag px-4 py-2.5 bg-slate-950/60 border-b border-cyan-500/15 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-cyber text-sm font-bold tracking-wider text-slate-100 whitespace-nowrap">
+                ATLAS
+              </span>
+              <span className="text-slate-600">·</span>
+              <span className="font-mono text-[11px] text-cyan-300 whitespace-nowrap">
+                {stateLabel}
+              </span>
             </div>
-            <div className="min-w-0">
-              <div className="flex items-center space-x-1.5">
-                <span className="font-cyber text-sm font-bold tracking-wider text-slate-100">
-                  ATLAS
-                </span>
-                <span
-                  className={`px-1.5 py-0.5 rounded font-mono text-[9px] font-semibold border whitespace-nowrap ${
-                    bridgeStatus.wsConnected
-                      ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300'
-                      : 'bg-slate-900 border-slate-700 text-slate-300'
-                  }`}
-                  title={`Connected platform: ${osCapabilities.osLabel}`}
-                >
-                  {osCapabilities.isChromebook
-                    ? 'Chromebook'
-                    : osCapabilities.platform === 'darwin'
-                    ? 'macOS'
-                    : osCapabilities.platform === 'win32'
-                    ? 'Windows'
-                    : osCapabilities.osLabel}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          <div className="electron-no-drag flex items-center space-x-1 shrink-0">
-            <OfflineIndicator />
-            <PWAInstallButton />
-
-            <button
-              onClick={handleTogglePip}
-              className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
-                pipContainer
-                  ? 'bg-cyan-500/25 border-cyan-400/60 text-cyan-200'
-                  : 'bg-slate-900/80 border-slate-700/80 text-slate-300 hover:border-cyan-400/50 hover:text-cyan-200'
-              }`}
-              title="Pop-Out Mini Window (Always-on-Top Document Picture-in-Picture)"
-            >
-              <PictureInPicture2 className="w-3.5 h-3.5" />
-            </button>
-
-            <button
-              onClick={() => setIsMemoryOpen(true)}
-              className="p-1.5 rounded-lg border bg-slate-900/80 border-slate-700/80 text-cyan-300 hover:border-cyan-400/60 transition-colors cursor-pointer"
-              title={`Adaptive Memory · ${memoryState?.learnedFacts?.length || 0} learned fact(s)`}
-            >
-              <Brain className="w-3.5 h-3.5" />
-            </button>
-
-            <button
-              onClick={() => setIsDrawerOpen((v) => !v)}
-              className={`relative p-1.5 rounded-lg border transition-colors cursor-pointer ${
-                isDrawerOpen
-                  ? 'bg-cyan-500/20 border-cyan-400/60 text-cyan-200'
-                  : 'bg-slate-900/80 border-slate-700/80 text-slate-300 hover:border-cyan-400/50'
-              }`}
-              title={isDrawerOpen ? 'Collapse Drawer' : 'Expand Logs, Controls & Skills'}
-            >
-              {isDrawerOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-              {pendingAttentionCount > 0 && (
-                <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-amber-400 text-slate-950 font-mono text-[9px] font-bold flex items-center justify-center">
-                  {pendingAttentionCount}
-                </span>
-              )}
-            </button>
-          </div>
-        </div>
-
-        {/* Core Compact Floating Orb & Voice Bar */}
-        <div className="p-3.5 space-y-3">
-          {pipNotice && (
-            <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-amber-950/50 border border-amber-500/35 text-[10px] font-mono text-amber-200">
-              <span className="truncate">{pipNotice}</span>
-              <button onClick={() => setPipNotice('')} className="text-amber-300 hover:text-white cursor-pointer shrink-0">
-                <X className="w-3 h-3" />
+            <div className="electron-no-drag flex items-center space-x-1 shrink-0">
+              <button
+                onClick={() => setIsMemoryOpen(true)}
+                className="p-1.5 rounded-lg glass-pill-control text-cyan-300 cursor-pointer"
+                title="Adaptive Memory"
+              >
+                <Brain className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={() => setIsDrawerOpen((v) => !v)}
+                className="relative p-1.5 rounded-lg glass-pill-control text-slate-300 cursor-pointer"
+                title={isDrawerOpen ? 'Collapse Drawer' : 'Expand Workspace'}
+              >
+                {isDrawerOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                {pendingAttentionCount > 0 && (
+                  <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-amber-400 text-slate-950 font-mono text-[9px] font-bold flex items-center justify-center">
+                    {pendingAttentionCount}
+                  </span>
+                )}
               </button>
             </div>
-          )}
+          </div>
 
-          {/* Orb + Waveform + Honorific + Speaker */}
-          <div className="flex items-center gap-3">
-            <div className="relative w-16 h-16 flex items-center justify-center shrink-0">
-              <div
-                className={`absolute inset-0 rounded-full border border-dashed border-cyan-400/40 ${
-                  status === 'COMPUTING' ? 'animate-spin border-amber-400/70' : 'animate-[spin_18s_linear_infinite]'
+          <div className="p-3.5 flex flex-col items-center space-y-2.5">
+            <AtlasRobotAvatar
+              status={displayedStatus}
+              isMicActive={voice.isMicActive}
+              isAwakeWindow={voice.isAwakeWindow}
+              audioLevel={voice.audioLevel}
+              waveformBars={voice.waveformBars}
+              onClick={handleAvatarClick}
+              compact
+            />
+
+            <div className="w-full rounded-2xl bg-slate-950/65 border border-cyan-500/15 px-3 py-2 text-center">
+              <p className="text-xs text-slate-200 leading-relaxed line-clamp-2">
+                {voice.interimTranscript ? (
+                  <span className="italic text-cyan-200">&quot;{voice.interimTranscript}&quot;</span>
+                ) : (
+                  latestAssistantReply
+                )}
+              </p>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleSendDirective();
+              }}
+              className="w-full flex items-center gap-1.5"
+            >
+              <button
+                type="button"
+                onClick={voice.toggleMic}
+                className={`p-2 rounded-xl border cursor-pointer transition-colors ${
+                  voice.isMicActive
+                    ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+                    : 'bg-slate-900 border-slate-700 text-slate-400'
                 }`}
-              />
-              <div
-                className="absolute inset-1 rounded-full border border-cyan-400/30 transition-transform duration-150"
-                style={{
-                  transform: voice.isMicActive ? `scale(${1 + voice.audioLevel * 0.0025})` : undefined,
-                }}
+                title={voice.isMicActive ? 'Mute microphone' : 'Activate microphone'}
+              >
+                {voice.isMicActive ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+              </button>
+              <input
+                type="text"
+                value={inputDirective}
+                onChange={(e) => setInputDirective(e.target.value)}
+                placeholder="Ask Atlas..."
+                className="flex-1 bg-slate-900/90 border border-cyan-500/25 rounded-xl px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
               />
               <button
+                type="submit"
+                disabled={!inputDirective.trim() || status === 'COMPUTING'}
+                className="p-2 bg-cyan-400 hover:bg-cyan-300 disabled:opacity-45 text-slate-950 rounded-xl cursor-pointer transition-colors"
+                title="Send"
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            </form>
+          </div>
+
+          <AnimatePresence initial={false}>
+            {isDrawerOpen && (
+              <motion.div
+                key="electron-drawer"
+                initial={{ height: 0, opacity: 0 }}
+                animate={{ height: 'auto', opacity: 1 }}
+                exit={{ height: 0, opacity: 0 }}
+                transition={{ duration: 0.22, ease: 'easeOut' }}
+                className="overflow-hidden border-t border-cyan-500/20 bg-slate-950/90"
+              >
+                {renderDrawerBody('max-h-[340px]')}
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+      ) : (
+        /* Full-Viewport Dark Obsidian Windows Desktop Overlay HUD */
+        <>
+          {/* Minimalist Top Desktop Overlay Bar */}
+          <header className="w-full px-5 sm:px-8 py-3.5 flex items-center justify-between gap-6 border-b border-cyan-500/10 bg-[#05070d]/60 backdrop-blur-xl relative z-20">
+            {/* Brand + Unboxed Real Telemetry & State */}
+            <div className="flex items-center gap-4 min-w-0">
+              <span className="font-cyber text-lg font-bold tracking-wider text-white whitespace-nowrap shrink-0">
+                Atlas
+              </span>
+              <div className="hidden sm:flex items-center gap-2.5 text-xs text-slate-400 font-mono tabular-nums truncate">
+                <span className="text-slate-600" aria-hidden="true">·</span>
+                <span className="text-cyan-300 font-medium whitespace-nowrap">{stateLabel}</span>
+                <span className="text-slate-600" aria-hidden="true">·</span>
+                <span className="whitespace-nowrap">{platformLabel}</span>
+                <span className="text-slate-600" aria-hidden="true">·</span>
+                <span className="whitespace-nowrap">
+                  CPU {systemSpecs?.cpu?.usage_percent ?? '--'}%
+                </span>
+                <span className="text-slate-600" aria-hidden="true">·</span>
+                <span className="whitespace-nowrap">
+                  RAM {systemSpecs?.memory?.usage_percent ?? '--'}%
+                </span>
+                {weatherData && (
+                  <>
+                    <span className="text-slate-600" aria-hidden="true">·</span>
+                    <span className="whitespace-nowrap">
+                      {weatherData.temp}°C {weatherData.city}
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* Clean Desktop Utility Actions */}
+            <div className="flex items-center gap-2 shrink-0">
+              <OfflineIndicator />
+              <PWAInstallButton />
+
+              <button
+                onClick={() => {
+                  const next = !isAudioMuted;
+                  setIsAudioMuted(next);
+                  if (next) handleBargeIn();
+                }}
+                className={`p-2 rounded-xl glass-pill-control cursor-pointer ${
+                  isAudioMuted ? 'text-red-400 border-red-500/30' : 'text-cyan-300'
+                }`}
+                title={isAudioMuted ? 'Unmute Voice Output' : 'Mute Voice Output'}
+                aria-label={isAudioMuted ? 'Unmute voice output' : 'Mute voice output'}
+              >
+                {isAudioMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+              </button>
+
+              <button
+                onClick={handleTogglePip}
+                className={`p-2 rounded-xl glass-pill-control cursor-pointer ${
+                  pipContainer ? 'text-cyan-200 border-cyan-400/60' : 'text-slate-300'
+                }`}
+                title="Pop-Out Mini Window (Always-on-Top)"
+                aria-label="Pop-Out Mini Window"
+              >
+                <PictureInPicture2 className="w-4 h-4" />
+              </button>
+
+              <button
+                onClick={() => setIsMemoryOpen(true)}
+                className="p-2 rounded-xl glass-pill-control text-slate-300 hover:text-cyan-200 cursor-pointer"
+                title={`Memory · ${memoryState?.learnedFacts?.length || 0} learned facts`}
+                aria-label="Open Memory"
+              >
+                <Brain className="w-4 h-4" />
+              </button>
+
+              <button
+                onClick={() => setIsTerminalOpen(true)}
+                className="p-2 rounded-xl glass-pill-control text-slate-300 hover:text-cyan-200 cursor-pointer"
+                title={`Open ${osCapabilities.shellName} Terminal`}
+                aria-label="Open Terminal"
+              >
+                <Terminal className="w-4 h-4" />
+              </button>
+
+              <button
+                onClick={() => setIsDrawerOpen((v) => !v)}
+                className={`relative px-3.5 py-2 rounded-xl glass-pill-control text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                  isDrawerOpen ? 'text-cyan-200 border-cyan-400/50 bg-cyan-500/15' : 'text-slate-200'
+                }`}
+              >
+                <Sliders className="w-3.5 h-3.5 text-cyan-300" />
+                <span>Workspace</span>
+                {pendingAttentionCount > 0 && (
+                  <span className="w-4 h-4 rounded-full bg-amber-400 text-slate-950 font-mono text-[10px] font-bold flex items-center justify-center">
+                    {pendingAttentionCount}
+                  </span>
+                )}
+              </button>
+            </div>
+          </header>
+
+          {/* Centerpiece Stage: Floating 3D-Style Atlas Character */}
+          <main className="flex-1 flex flex-col items-center justify-center px-4 py-4 relative z-10">
+            {pipNotice && (
+              <div className="mb-3 flex items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-amber-950/60 border border-amber-500/35 text-xs font-mono text-amber-200 max-w-lg">
+                <span className="truncate">{pipNotice}</span>
+                <button
+                  onClick={() => setPipNotice('')}
+                  className="text-amber-300 hover:text-white cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* Floating Stylized Atlas Robot */}
+            <AtlasRobotAvatar
+              status={displayedStatus}
+              isMicActive={voice.isMicActive}
+              isAwakeWindow={voice.isAwakeWindow}
+              audioLevel={voice.audioLevel}
+              waveformBars={voice.waveformBars}
+              onClick={handleAvatarClick}
+            />
+
+            {/* Minimalist State Selector & Live Status */}
+            <div className="mt-2 flex items-center gap-1 p-1 rounded-xl bg-slate-950/65 border border-cyan-500/15 backdrop-blur-md">
+              {(
+                [
+                  { id: null, label: 'Live' },
+                  { id: 'IDLE', label: 'Idle' },
+                  { id: 'LISTENING', label: 'Listening' },
+                  { id: 'COMPUTING', label: 'Thinking' },
+                  { id: 'SPEAKING', label: 'Speaking' },
+                ] as const
+              ).map((item) => {
+                const isSelected = previewState === item.id;
+                return (
+                  <button
+                    key={item.label}
+                    type="button"
+                    onClick={() => setPreviewState(item.id)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      isSelected
+                        ? 'bg-cyan-400/20 text-cyan-200 border border-cyan-400/40'
+                        : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Live Response / Subtitle Caption */}
+            <div className="mt-4 w-full max-w-xl glass-surface rounded-2xl px-5 py-3.5 text-center">
+              <div className="flex items-center justify-center gap-2 text-[11px] font-mono text-cyan-300/90 mb-1">
+                <span>
+                  {voice.interimTranscript
+                    ? 'Listening...'
+                    : `Atlas · ${commanderTitle} (${voicePitchHz} Hz)`}
+                </span>
+                {status === 'SPEAKING' && (
+                  <button
+                    onClick={handleBargeIn}
+                    className="text-amber-300 hover:text-amber-200 underline underline-offset-2 cursor-pointer"
+                  >
+                    Stop
+                  </button>
+                )}
+              </div>
+              <p className="text-sm text-slate-100 leading-relaxed line-clamp-2">
+                {voice.interimTranscript ? (
+                  <span className="italic text-cyan-200">&quot;{voice.interimTranscript}&quot;</span>
+                ) : (
+                  latestAssistantReply
+                )}
+              </p>
+            </div>
+
+            {/* Contextual Proactive / Safety Gate Cards (Rendered only when triggered) */}
+            {(anticipatedIntent || pendingDrafts.length > 0 || activeAlert) && (
+              <div className="mt-3 w-full max-w-xl space-y-2">
+                {anticipatedIntent && (
+                  <div className="flex items-center justify-between gap-3 rounded-xl px-4 py-2.5 bg-cyan-950/45 border border-cyan-400/35 backdrop-blur-md text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Sparkles className="w-4 h-4 text-cyan-300 shrink-0" />
+                      <span className="text-slate-100 truncate font-medium">
+                        {anticipatedIntent.headline}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        onClick={() => handleProceedIntent(anticipatedIntent)}
+                        className="px-3 py-1 bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-semibold text-[11px] rounded-lg flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      >
+                        <span>Proceed</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
+                      <button
+                        onClick={() => dismissPredictiveIntent(anticipatedIntent.id)}
+                        className="p-1 text-slate-400 hover:text-slate-200 cursor-pointer"
+                        aria-label="Dismiss suggestion"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {pendingDrafts.map((draft) => (
+                  <div
+                    key={draft.id}
+                    className="rounded-xl p-3 border border-amber-400/55 bg-amber-950/55 backdrop-blur-md text-amber-100 flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Mail className="w-4 h-4 text-amber-300 shrink-0" />
+                      <div className="min-w-0 text-xs">
+                        <span className="font-semibold text-amber-200">Confirm Email: </span>
+                        <span className="text-white truncate">
+                          To {draft.to} · {draft.subject}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        onClick={() => handleAuthorizeEmail(draft)}
+                        className="px-3 py-1 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-semibold rounded-lg flex items-center gap-1 cursor-pointer"
+                      >
+                        <CheckCircle className="w-3.5 h-3.5" />
+                        <span>Send</span>
+                      </button>
+                      <button
+                        onClick={() => handleCancelEmail(draft.id)}
+                        className="px-2.5 py-1 bg-slate-900 text-red-300 border border-red-500/30 text-[11px] rounded-lg cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                ))}
+
+                {activeAlert && (
+                  <div className="rounded-xl px-4 py-2.5 border border-amber-500/45 bg-amber-950/55 backdrop-blur-md text-amber-100 flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                      <span className="truncate">{activeAlert.message}</span>
+                    </div>
+                    <button
+                      onClick={() => setActiveAlert(null)}
+                      className="p-1 hover:bg-white/10 rounded cursor-pointer shrink-0"
+                      aria-label="Dismiss alert"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </main>
+
+          {/* Bottom Minimalist Glassmorphic Desktop Dock */}
+          <footer className="w-full px-4 sm:px-8 pb-6 pt-1 flex flex-col items-center gap-3 relative z-20">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleSendDirective();
+              }}
+              className="w-full max-w-2xl glass-surface rounded-2xl p-2 flex items-center gap-2"
+            >
+              <button
+                type="button"
                 onClick={voice.toggleMic}
-                aria-label={voice.isMicActive ? 'Mute microphone' : 'Activate voice'}
-                className={`relative z-10 w-12 h-12 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+                className={`p-2.5 rounded-xl border transition-colors cursor-pointer shrink-0 ${
                   voice.isMicActive
                     ? voice.isAwakeWindow
-                      ? 'bg-emerald-500/25 border-2 border-emerald-400 text-emerald-200 glow-cyan-sm'
-                      : 'bg-cyan-500/20 border-2 border-cyan-400 text-cyan-200 glow-cyan-sm'
-                    : 'bg-slate-900 border border-slate-700 text-slate-400 hover:border-cyan-400/60'
+                      ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
+                      : 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200 glow-cyan-sm'
+                    : 'bg-slate-900/80 border-slate-700/80 text-slate-400 hover:text-cyan-200 hover:border-cyan-400/50'
                 }`}
-                title={voice.isMicActive ? 'Mic active — tap to mute or say "shut up"' : 'Tap to activate mic'}
+                title={voice.isMicActive ? 'Mute microphone' : 'Activate microphone'}
+                aria-label={voice.isMicActive ? 'Mute microphone' : 'Activate microphone'}
               >
-                {voice.isMicActive ? (
-                  <Mic className="w-5 h-5 text-cyan-300" />
-                ) : (
-                  <MicOff className="w-5 h-5 text-slate-400" />
-                )}
+                {voice.isMicActive ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
               </button>
-            </div>
 
-            <div className="flex-1 min-w-0 space-y-1.5">
-              <div className="flex items-center justify-between gap-1">
-                <span
-                  className={`font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded border whitespace-nowrap ${
-                    status === 'SPEAKING'
-                      ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
-                      : status === 'COMPUTING'
-                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                      : voice.isMicActive
-                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
-                      : 'bg-slate-900 text-slate-400 border-slate-700'
-                  }`}
-                >
-                  {status !== 'IDLE'
-                    ? status
-                    : voice.isMicActive
-                    ? voice.isAwakeWindow
-                      ? 'AWAKE'
-                      : 'WAKE: ATLAS'
-                    : 'MUTED'}
-                </span>
-
-                <div className="flex items-center space-x-1 shrink-0">
-                  <button
-                    onClick={() => handleCommanderTitleChange(commanderTitle === 'Sir' ? 'Madam' : 'Sir')}
-                    className="px-1.5 py-0.5 rounded bg-slate-900/90 border border-slate-700 hover:border-cyan-400/50 font-mono text-[10px] text-cyan-300 cursor-pointer tabular-nums"
-                    title={`Pitch F0: ${voicePitchHz} Hz — click to toggle Sir/Madam`}
-                  >
-                    {commanderTitle} · {voicePitchHz}Hz
-                  </button>
-                  <button
-                    onClick={() => {
-                      const next = !isAudioMuted;
-                      setIsAudioMuted(next);
-                      if (next) handleBargeIn();
-                    }}
-                    className={`p-1 rounded border cursor-pointer ${
-                      isAudioMuted
-                        ? 'bg-red-950/40 border-red-500/30 text-red-400'
-                        : 'bg-slate-900 border-slate-700 text-cyan-300 hover:border-cyan-400/50'
-                    }`}
-                    title={isAudioMuted ? 'Unmute Voice Output' : 'Mute Voice Output'}
-                  >
-                    {isAudioMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-                  </button>
-                </div>
-              </div>
-
-              {/* 12-Bar Live Voice Waveform */}
-              <div className="flex items-end gap-1 h-5 px-0.5">
-                {voice.waveformBars.map((val, idx) => (
-                  <div
-                    key={idx}
-                    className={`flex-1 rounded-full transition-all duration-75 ${
-                      status === 'COMPUTING'
-                        ? 'bg-amber-400/80'
-                        : voice.isMicActive || status === 'SPEAKING'
-                        ? 'bg-cyan-400'
-                        : 'bg-cyan-500/25'
-                    }`}
-                    style={{ height: `${Math.max(16, val)}%` }}
-                  />
-                ))}
-              </div>
-
-              {/* Mini Hardware / Telemetry Glance */}
-              <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 tabular-nums">
-                <span>
-                  CPU {systemSpecs?.cpu?.usage_percent ?? '--'}% · RAM {systemSpecs?.memory?.usage_percent ?? '--'}%
-                </span>
-                <span>{weatherData ? `${weatherData.temp}°C ${weatherData.city}` : osCapabilities.shellName}</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Latest Reply / Interim Transcript Ticker */}
-          <div className="rounded-2xl bg-slate-900/60 border border-slate-800/90 px-3 py-2">
-            <p className="text-xs text-slate-200 leading-relaxed line-clamp-2">
-              {voice.interimTranscript ? (
-                <span className="italic text-cyan-200">&quot;{voice.interimTranscript}&quot;</span>
-              ) : (
-                latestAssistantReply
-              )}
-            </p>
-          </div>
-
-          {/* Anticipated Action Compact Pill */}
-          {anticipatedIntent && (
-            <div className="flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 bg-cyan-950/40 border border-cyan-400/35 text-[11px]">
-              <div className="flex items-center space-x-1.5 min-w-0">
-                <Sparkles className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
-                <span className="text-slate-100 truncate font-medium">{anticipatedIntent.headline}</span>
-              </div>
-              <div className="flex items-center space-x-1 shrink-0">
-                <button
-                  onClick={() => handleProceedIntent(anticipatedIntent)}
-                  className="px-2 py-0.5 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-mono text-[10px] font-bold rounded-md flex items-center space-x-0.5 cursor-pointer"
-                >
-                  <span>Proceed</span>
-                  <ArrowRight className="w-3 h-3" />
-                </button>
-                <button
-                  onClick={() => dismissPredictiveIntent(anticipatedIntent.id)}
-                  className="p-0.5 text-slate-400 hover:text-slate-200 cursor-pointer"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Email Confirmation Gate Cards (Always surfaced when pending) */}
-          {pendingDrafts.map((draft) => (
-            <div
-              key={draft.id}
-              className="rounded-xl p-2.5 border border-amber-400/60 bg-amber-950/55 text-amber-100 space-y-2"
-            >
-              <div className="flex items-start space-x-2">
-                <Mail className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
-                <div className="min-w-0">
-                  <div className="font-mono text-[10px] font-bold uppercase text-amber-300">
-                    Email Safety Gate
-                  </div>
-                  <p className="text-[11px] font-mono text-white truncate">
-                    To: {draft.to} · {draft.subject}
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  onClick={() => handleAuthorizeEmail(draft)}
-                  className="flex-1 py-1 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-mono text-[10px] font-bold rounded-lg flex items-center justify-center space-x-1 cursor-pointer"
-                >
-                  <CheckCircle className="w-3 h-3" />
-                  <span>Authorize &amp; Send</span>
-                </button>
-                <button
-                  onClick={() => handleCancelEmail(draft.id)}
-                  className="px-2.5 py-1 bg-slate-900 text-red-300 border border-red-500/30 font-mono text-[10px] rounded-lg cursor-pointer"
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          ))}
-
-          {/* Proactive Alert Banner */}
-          {activeAlert && (
-            <div className="rounded-xl px-2.5 py-2 border border-amber-500/45 bg-amber-950/55 text-amber-100 flex items-center justify-between gap-2 text-[11px]">
-              <div className="flex items-center space-x-2 min-w-0">
-                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-                <span className="truncate">{activeAlert.message}</span>
-              </div>
               <button
-                onClick={() => setActiveAlert(null)}
-                className="p-0.5 hover:bg-white/10 rounded cursor-pointer shrink-0"
+                type="button"
+                onClick={voice.toggleAlwaysOnWakeWord}
+                className={`hidden sm:flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  voice.alwaysOnWakeWord
+                    ? 'bg-cyan-500/15 border-cyan-400/45 text-cyan-200'
+                    : 'bg-slate-900/70 border-slate-700/80 text-slate-400 hover:text-slate-200'
+                }`}
+                title='Toggle hands-free "Atlas" wake word'
               >
-                <X className="w-3.5 h-3.5" />
+                <Radio className="w-3.5 h-3.5" />
+                <span>Wake</span>
+              </button>
+
+              <input
+                type="text"
+                value={inputDirective}
+                onChange={(e) => setInputDirective(e.target.value)}
+                placeholder='Ask Atlas or enter a desktop command...'
+                className="flex-1 bg-transparent px-2.5 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
+              />
+
+              <button
+                type="button"
+                onClick={() => handleCommanderTitleChange(commanderTitle === 'Sir' ? 'Madam' : 'Sir')}
+                className="hidden sm:inline-flex px-2.5 py-1.5 rounded-lg bg-slate-900/70 border border-slate-700/70 hover:border-cyan-400/50 text-xs font-mono text-slate-300 hover:text-cyan-200 cursor-pointer whitespace-nowrap shrink-0"
+                title="Toggle honorific (Sir / Madam)"
+              >
+                {commanderTitle}
+              </button>
+
+              <button
+                type="submit"
+                disabled={!inputDirective.trim() || status === 'COMPUTING'}
+                className="px-4 py-2.5 bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-semibold text-xs rounded-xl flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                title="Send message"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Send</span>
+              </button>
+            </form>
+
+            {/* Quick Action Triggers */}
+            <div className="flex flex-wrap items-center justify-center gap-2 max-w-3xl">
+              <button
+                type="button"
+                onClick={() => handleSendDirective('Run a live system health check')}
+                className="px-3.5 py-1.5 rounded-xl glass-pill-control text-xs text-slate-200 hover:text-cyan-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Cpu className="w-3.5 h-3.5 text-cyan-400" />
+                <span>System Check</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleSendDirective('Activate Morning Briefing')}
+                className="px-3.5 py-1.5 rounded-xl glass-pill-control text-xs text-slate-200 hover:text-cyan-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Morning Briefing</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleSendDirective('Activate Work Protocol')}
+                className="px-3.5 py-1.5 rounded-xl glass-pill-control text-xs text-slate-200 hover:text-cyan-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <AppWindow className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Work Focus</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const frame = isScreenSharing ? captureFrameFromVideo() : latestSnapshotPreview;
+                  if (frame) analyzeScreenFrame(frame, false);
+                  else toggleScreenShare();
+                }}
+                disabled={isAnalyzingVision}
+                className="px-3.5 py-1.5 rounded-xl glass-pill-control text-xs text-slate-200 hover:text-cyan-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {isScreenSharing ? (
+                  <Eye className="w-3.5 h-3.5 text-cyan-400" />
+                ) : (
+                  <Monitor className="w-3.5 h-3.5 text-cyan-400" />
+                )}
+                <span>{isAnalyzingVision ? 'Scanning...' : isScreenSharing ? 'Analyze Screen' : 'Screen Vision'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void runOsAction('organize_downloads')}
+                className="px-3.5 py-1.5 rounded-xl glass-pill-control text-xs text-slate-200 hover:text-cyan-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <FolderKanban className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Organize Downloads</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('feed');
+                  setIsDrawerOpen(true);
+                }}
+                className="px-3.5 py-1.5 rounded-xl glass-pill-control text-xs text-slate-200 hover:text-cyan-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <MessageSquare className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Chat History</span>
               </button>
             </div>
-          )}
+          </footer>
 
-          {/* Inline Directive Bar */}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              handleSendDirective();
-            }}
-            className="flex items-center gap-1.5"
-          >
-            <input
-              type="text"
-              value={inputDirective}
-              onChange={(e) => setInputDirective(e.target.value)}
-              placeholder='Ask Atlas or say "Atlas..."'
-              className="flex-1 bg-slate-900/90 border border-cyan-500/30 rounded-xl px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
-            />
-            <button
-              type="submit"
-              disabled={!inputDirective.trim() || status === 'COMPUTING'}
-              className="p-2 bg-cyan-500 hover:bg-cyan-400 disabled:opacity-45 text-slate-950 rounded-xl cursor-pointer transition-colors"
-              title="Send directive"
-            >
-              <Send className="w-4 h-4" />
-            </button>
-          </form>
-        </div>
-
-        {/* Smooth Collapsible Drawer (Logs, Dynamic OS Controls, Skills, Settings) */}
-        <AnimatePresence initial={false}>
-          {isDrawerOpen && (
-            <motion.div
-              key="atlas-drawer"
-              initial={{ height: 0, opacity: 0 }}
-              animate={{ height: 'auto', opacity: 1 }}
-              exit={{ height: 0, opacity: 0 }}
-              transition={{ duration: 0.22, ease: 'easeOut' }}
-              className="overflow-hidden border-t border-cyan-500/20 bg-slate-950/90"
-            >
-              {/* Drawer Navigation Tabs */}
-              <div className="px-3 pt-2.5 pb-2 flex items-center gap-1 border-b border-slate-800/80">
-                {(
-                  [
-                    { id: 'feed', label: 'Feed', icon: MessageSquare },
-                    { id: 'controls', label: 'Controls', icon: Sliders },
-                    { id: 'skills', label: 'Skills', icon: Wrench },
-                    { id: 'settings', label: 'Settings', icon: Settings },
-                  ] as const
-                ).map((tab) => {
-                  const Icon = tab.icon;
-                  const active = activeTab === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      onClick={() => setActiveTab(tab.id)}
-                      className={`flex-1 py-1.5 px-2 rounded-lg font-mono text-[10px] font-semibold flex items-center justify-center space-x-1 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
-                        active
-                          ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/40'
-                          : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
-                      }`}
-                    >
-                      <Icon className="w-3 h-3" />
-                      <span>{tab.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Drawer Content Viewport */}
-              <div className="p-3 max-h-[380px] overflow-y-auto space-y-3">
-                {activeTab === 'feed' && (
-                  <div className="space-y-2.5">
-                    {/* Quick Protocols & Vision Row */}
-                    <div className="flex flex-wrap gap-1.5 font-mono text-[10px]">
-                      <button
-                        onClick={() => handleSendDirective('Activate Morning Briefing')}
-                        className="px-2 py-1 rounded-lg bg-cyan-950/50 hover:bg-cyan-900/60 border border-cyan-500/35 text-cyan-200 cursor-pointer whitespace-nowrap shrink-0"
-                      >
-                        Briefing
-                      </button>
-                      <button
-                        onClick={() => handleSendDirective('Activate Work Protocol')}
-                        className="px-2 py-1 rounded-lg bg-purple-950/50 hover:bg-purple-900/60 border border-purple-500/35 text-purple-200 cursor-pointer whitespace-nowrap shrink-0"
-                      >
-                        Work Protocol
-                      </button>
-                      <button
-                        onClick={() => {
-                          const frame = isScreenSharing ? captureFrameFromVideo() : latestSnapshotPreview;
-                          if (frame) analyzeScreenFrame(frame, false);
-                          else toggleScreenShare();
-                        }}
-                        disabled={isAnalyzingVision}
-                        className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-cyan-300 flex items-center space-x-1 cursor-pointer whitespace-nowrap shrink-0"
-                      >
-                        {isScreenSharing ? <Eye className="w-3 h-3" /> : <Monitor className="w-3 h-3" />}
-                        <span>{isAnalyzingVision ? 'Scanning...' : isScreenSharing ? 'Analyze' : 'Vision'}</span>
-                      </button>
-                      <button
-                        onClick={() => fileInputRef.current?.click()}
-                        className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 flex items-center space-x-1 cursor-pointer whitespace-nowrap shrink-0"
-                      >
-                        <Upload className="w-3 h-3" />
-                        <span>Frame</span>
-                      </button>
-                      {isScreenSharing && (
-                        <button
-                          onClick={() => setAutoVisionWatch((v) => !v)}
-                          className={`px-2 py-1 rounded-lg border flex items-center space-x-1 cursor-pointer whitespace-nowrap shrink-0 ${
-                            autoVisionWatch
-                              ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
-                              : 'bg-slate-900 border-slate-700 text-slate-400'
-                          }`}
-                        >
-                          {autoVisionWatch ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-                          <span>Auto</span>
-                        </button>
-                      )}
-                    </div>
-
-                    {visionStatusNote && (
-                      <div className="flex items-center justify-between text-[10px] font-mono text-cyan-300 bg-slate-900/70 px-2.5 py-1 rounded-lg border border-cyan-500/20">
-                        <span className="truncate">{visionStatusNote}</span>
-                        {latestSnapshotPreview && (
-                          <button
-                            onClick={() => setLatestSnapshotPreview(null)}
-                            className="text-slate-400 hover:text-red-400 ml-2 cursor-pointer"
-                          >
-                            Clear
-                          </button>
-                        )}
-                      </div>
-                    )}
-
-                    <DirectivesFeed
-                      messages={messages}
-                      onPlaySpeech={playSpeech}
-                      playingAudioId={playingAudioId}
-                    />
+          {/* Slide-Over Glassmorphic Workspace Drawer */}
+          <AnimatePresence>
+            {isDrawerOpen && (
+              <motion.aside
+                key="desktop-workspace-drawer"
+                initial={{ x: 420, opacity: 0 }}
+                animate={{ x: 0, opacity: 1 }}
+                exit={{ x: 420, opacity: 0 }}
+                transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+                className="fixed right-4 top-[68px] bottom-4 w-[390px] max-w-[calc(100vw-32px)] z-30 glass-surface rounded-2xl flex flex-col overflow-hidden"
+              >
+                <div className="px-4 py-3 border-b border-cyan-500/15 flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Shield className="w-4 h-4 text-cyan-400" />
+                    <span className="font-cyber text-sm font-semibold text-slate-100">
+                      Atlas Workspace
+                    </span>
                   </div>
-                )}
-
-                {activeTab === 'controls' && (
-                  <div className="space-y-3 text-xs">
-                    {/* Capability Banner */}
-                    <div className="flex items-center justify-between bg-slate-900/75 border border-slate-800 rounded-xl px-3 py-2 font-mono text-[10px]">
-                      <span className="text-slate-300 flex items-center space-x-1.5">
-                        <Laptop className="w-3.5 h-3.5 text-cyan-400" />
-                        <span>{osCapabilities.osLabel}</span>
-                      </span>
-                      <button
-                        onClick={refreshBridge}
-                        className="text-cyan-300 hover:text-cyan-200 cursor-pointer"
-                      >
-                        {bridgeStatus.wsConnected ? 'WS Linked' : 'Sync'}
-                      </button>
-                    </div>
-
-                    {/* Telemetry Snapshot */}
-                    <div className="grid grid-cols-2 gap-2 font-mono text-[11px] tabular-nums">
-                      <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-2.5">
-                        <div className="flex items-center justify-between text-slate-400 text-[10px]">
-                          <span className="flex items-center space-x-1">
-                            <Cpu className="w-3 h-3 text-cyan-400" />
-                            <span>CPU</span>
-                          </span>
-                          <span className="text-cyan-300 font-bold">
-                            {systemSpecs?.cpu?.usage_percent ?? '--'}%
-                          </span>
-                        </div>
-                        <div className="text-[10px] text-slate-400 mt-1 truncate">
-                          RAM {systemSpecs?.memory?.used_gb ?? '--'}/{systemSpecs?.memory?.total_gb ?? '--'} GB
-                        </div>
-                      </div>
-
-                      <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-2.5">
-                        <div className="flex items-center justify-between text-slate-400 text-[10px]">
-                          <span className="flex items-center space-x-1">
-                            <HardDrive className="w-3 h-3 text-emerald-400" />
-                            <span>DISK</span>
-                          </span>
-                          <span className="text-emerald-300 font-bold">
-                            {systemSpecs?.disk?.usage_percent ?? '--'}%
-                          </span>
-                        </div>
-                        <div className="text-[10px] text-slate-400 mt-1 truncate">
-                          {systemSpecs?.disk?.free_gb ?? '--'} GB Free
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Dynamic Hardware Sliders (Hidden on Chromebook / Web-Only) */}
-                    {hw.volume && (
-                      <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-2.5 space-y-1.5 font-mono text-[11px]">
-                        <div className="flex items-center justify-between">
-                          <span className="text-slate-300 flex items-center space-x-1.5">
-                            <Volume2 className="w-3.5 h-3.5 text-cyan-400" />
-                            <span>System Volume</span>
-                          </span>
-                          <span className="text-cyan-300 tabular-nums">{volumeLevel}%</span>
-                        </div>
-                        <input
-                          type="range"
-                          min={0}
-                          max={100}
-                          value={volumeLevel}
-                          onChange={(e) => setVolumeLevel(Number(e.target.value))}
-                          onMouseUp={() => void runOsAction('set_volume', { value: volumeLevel })}
-                          onTouchEnd={() => void runOsAction('set_volume', { value: volumeLevel })}
-                          className="w-full accent-cyan-400 cursor-pointer"
-                        />
-                      </div>
-                    )}
-
-                    {hw.brightness && (
-                      <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-2.5 space-y-1.5 font-mono text-[11px]">
-                        <div className="flex items-center justify-between">
-                          <span className="text-slate-300 flex items-center space-x-1.5">
-                            <Sun className="w-3.5 h-3.5 text-amber-400" />
-                            <span>Display Brightness</span>
-                          </span>
-                          <span className="text-amber-300 tabular-nums">{brightnessLevel}%</span>
-                        </div>
-                        <input
-                          type="range"
-                          min={5}
-                          max={100}
-                          value={brightnessLevel}
-                          onChange={(e) => setBrightnessLevel(Number(e.target.value))}
-                          onMouseUp={() => void runOsAction('set_brightness', { value: brightnessLevel })}
-                          onTouchEnd={() => void runOsAction('set_brightness', { value: brightnessLevel })}
-                          className="w-full accent-amber-400 cursor-pointer"
-                        />
-                      </div>
-                    )}
-
-                    {!hw.volume && !hw.brightness && (
-                      <div className="rounded-xl bg-slate-900/50 border border-slate-800 px-3 py-2 text-[11px] font-mono text-slate-400">
-                        Hardware volume and brightness sliders are hidden in {osCapabilities.osLabel} mode; cloud workflows, Downloads sorting, and browser actions remain active.
-                      </div>
-                    )}
-
-                    {/* File Organization & Undo (Cross-Platform including Chromebook) */}
-                    {hw.fileOrganization && (
-                      <div className="flex items-center gap-2 font-mono text-[11px]">
-                        <button
-                          onClick={() => void runOsAction('organize_downloads')}
-                          className="flex-1 py-2 px-2.5 rounded-xl bg-cyan-950/50 hover:bg-cyan-900/60 border border-cyan-500/35 text-cyan-200 flex items-center justify-center space-x-1.5 cursor-pointer"
-                        >
-                          <FolderKanban className="w-3.5 h-3.5" />
-                          <span>Organize Downloads</span>
-                        </button>
-                        <button
-                          onClick={() => void executeViaBridge('undo_last_action', {})}
-                          className="py-2 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 flex items-center space-x-1 cursor-pointer"
-                          title="Undo last reversible file action"
-                        >
-                          <Undo2 className="w-3.5 h-3.5" />
-                          <span>Undo</span>
-                        </button>
-                      </div>
-                    )}
-
-                    {/* Power Controls (Windows / macOS only) */}
-                    {hw.powerControl && (
-                      <div className="flex items-center gap-2 font-mono text-[11px]">
-                        <button
-                          onClick={() => void runOsAction('lock_pc')}
-                          className="flex-1 py-1.5 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-amber-200 flex items-center justify-center space-x-1 cursor-pointer"
-                        >
-                          <Lock className="w-3 h-3" />
-                          <span>Lock Screen</span>
-                        </button>
-                        <button
-                          onClick={() => void runOsAction('sleep_pc')}
-                          className="flex-1 py-1.5 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 flex items-center justify-center space-x-1 cursor-pointer"
-                        >
-                          <Power className="w-3 h-3" />
-                          <span>Sleep</span>
-                        </button>
-                      </div>
-                    )}
-
-                    {/* Window Management (Windows / macOS / Linux WM) */}
-                    {hw.windowManagement && openWindows.length > 0 && (
-                      <div className="space-y-1.5">
-                        <span className="font-mono text-[10px] uppercase text-slate-400 flex items-center space-x-1">
-                          <AppWindow className="w-3 h-3 text-cyan-400" />
-                          <span>Active Windows</span>
-                        </span>
-                        <div className="flex flex-wrap gap-1">
-                          {openWindows.slice(0, 6).map((winTitle, idx) => (
-                            <button
-                              key={`${winTitle}-${idx}`}
-                              onClick={() => void executeViaBridge('focus_window', { window_title: winTitle })}
-                              className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[10px] font-mono text-slate-300 truncate max-w-[145px] cursor-pointer"
-                              title={`Focus ${winTitle}`}
-                            >
-                              {winTitle}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {controlFeedback && (
-                      <p className="text-[10px] font-mono text-cyan-300 bg-slate-900/80 px-2.5 py-1.5 rounded-lg border border-cyan-500/20">
-                        {controlFeedback}
-                      </p>
-                    )}
-                  </div>
-                )}
-
-                {activeTab === 'skills' && (
-                  <div className="space-y-3">
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        if (!newSkillPrompt.trim()) return;
-                        const goal = newSkillPrompt.trim();
-                        setNewSkillPrompt('');
-                        handleSendDirective(`Synthesize a reusable custom skill to: ${goal}`);
-                      }}
-                      className="flex items-center gap-1.5"
-                    >
-                      <input
-                        type="text"
-                        value={newSkillPrompt}
-                        onChange={(e) => setNewSkillPrompt(e.target.value)}
-                        placeholder="Describe a custom skill to synthesize..."
-                        className="flex-1 bg-slate-900 border border-cyan-500/30 rounded-xl px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
-                      />
-                      <button
-                        type="submit"
-                        disabled={!newSkillPrompt.trim()}
-                        className="px-2.5 py-1.5 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-45 text-slate-950 font-mono text-[10px] font-bold rounded-xl cursor-pointer"
-                      >
-                        Create
-                      </button>
-                    </form>
-
-                    <div className="space-y-1.5">
-                      {customSkills.length > 0 ? (
-                        customSkills.map((skill) => (
-                          <div
-                            key={skill.name}
-                            className="bg-slate-900/70 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between gap-2"
-                          >
-                            <div className="min-w-0">
-                              <div className="font-mono text-xs text-cyan-300 font-semibold truncate">
-                                {skill.name}
-                              </div>
-                              <p className="text-[11px] text-slate-400 truncate">{skill.description}</p>
-                            </div>
-                            <div className="flex items-center space-x-1 shrink-0">
-                              <button
-                                onClick={() =>
-                                  void executeViaBridge('skill_synthesizer', {
-                                    action: 'run_skill',
-                                    skill_name: skill.name,
-                                  })
-                                }
-                                className="p-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 cursor-pointer"
-                                title="Run skill"
-                              >
-                                <Play className="w-3 h-3" />
-                              </button>
-                              <button
-                                onClick={async () => {
-                                  await executeViaBridge('skill_synthesizer', {
-                                    action: 'delete_skill',
-                                    skill_name: skill.name,
-                                  });
-                                  fetchSkills();
-                                }}
-                                className="p-1.5 rounded-lg bg-slate-950 hover:bg-red-950/50 border border-slate-800 text-slate-400 hover:text-red-300 cursor-pointer"
-                                title="Delete skill"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </button>
-                            </div>
-                          </div>
-                        ))
-                      ) : (
-                        <p className="text-xs font-mono text-slate-400 text-center py-4">
-                          No synthesized skills registered yet.
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {activeTab === 'settings' && (
-                  <div className="space-y-3 text-xs font-mono">
-                    <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between">
-                      <span className="text-slate-300">Reasoning Model</span>
-                      <select
-                        value={atlasModel}
-                        onChange={(e) => handleAtlasModelChange(e.target.value as AtlasModelId)}
-                        className="bg-slate-950 border border-cyan-500/30 text-cyan-200 rounded-lg px-2 py-1 text-[11px] focus:outline-none cursor-pointer"
-                      >
-                        <option value="gemini-4-hydrogen">4-Hydrogen</option>
-                        <option value="gemini-3.1-flash-lite">3.1 Flash-Lite</option>
-                      </select>
-                    </div>
-
-                    <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between">
-                      <span className="text-slate-300">Always-On Wake (&apos;Atlas&apos;)</span>
-                      <button
-                        onClick={voice.toggleAlwaysOnWakeWord}
-                        className={`px-2.5 py-1 rounded-lg border flex items-center space-x-1 cursor-pointer ${
-                          voice.alwaysOnWakeWord
-                            ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
-                            : 'bg-slate-950 border-slate-700 text-slate-400'
-                        }`}
-                      >
-                        <Radio className="w-3 h-3" />
-                        <span>{voice.alwaysOnWakeWord ? 'Armed' : 'Off'}</span>
-                      </button>
-                    </div>
-
-                    {/* Daily Self-Learning Engine */}
-                    <div className="bg-slate-900/70 border border-cyan-500/20 rounded-xl p-2.5 space-y-2">
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <div className="text-slate-200 flex items-center space-x-1.5">
-                            <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
-                            <span>Daily Self-Learning</span>
-                          </div>
-                          <div className="text-[10px] text-slate-400 mt-0.5 flex items-center space-x-2">
-                            <span>{memoryState?.learnedFacts?.length || 0} facts</span>
-                            <span className="text-amber-300 flex items-center space-x-0.5">
-                              <Flame className="w-3 h-3" />
-                              <span>{memoryState?.learningStats?.streakDays || 0}d streak</span>
-                            </span>
-                          </div>
-                        </div>
-                        <button
-                          onClick={handleToggleAutoLearning}
-                          className={`px-2.5 py-1 rounded-lg border cursor-pointer text-[11px] ${
-                            autoLearningEnabled
-                              ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
-                              : 'bg-slate-950 border-slate-700 text-slate-400'
-                          }`}
-                        >
-                          {autoLearningEnabled ? 'Active' : 'Paused'}
-                        </button>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          onClick={handleConsolidateLearning}
-                          disabled={isConsolidatingLearning}
-                          className="flex-1 py-1.5 px-2 rounded-lg bg-cyan-950/60 hover:bg-cyan-900/60 border border-cyan-500/30 text-cyan-200 flex items-center justify-center space-x-1 text-[10px] cursor-pointer"
-                        >
-                          <RefreshCw className={`w-3 h-3 ${isConsolidatingLearning ? 'animate-spin' : ''}`} />
-                          <span>{isConsolidatingLearning ? 'Synthesizing...' : 'Learn Now'}</span>
-                        </button>
-                        <button
-                          onClick={() => setIsMemoryOpen(true)}
-                          className="py-1.5 px-2.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 text-[10px] cursor-pointer"
-                        >
-                          View Journal
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-2.5 space-y-2">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-slate-300">CPU Alert Threshold</span>
-                        <span className="text-cyan-300 tabular-nums">{thresholds.cpu}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={20}
-                        max={98}
-                        value={thresholds.cpu}
-                        onChange={(e) => handleUpdateThresholds({ ...thresholds, cpu: Number(e.target.value) })}
-                        className="w-full accent-cyan-400 cursor-pointer"
-                      />
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-slate-300">RAM Alert Threshold</span>
-                        <span className="text-blue-300 tabular-nums">{thresholds.memory}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={20}
-                        max={98}
-                        value={thresholds.memory}
-                        onChange={(e) => handleUpdateThresholds({ ...thresholds, memory: Number(e.target.value) })}
-                        className="w-full accent-blue-400 cursor-pointer"
-                      />
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        onClick={() => setIsMemoryOpen(true)}
-                        className="py-2 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-cyan-500/30 text-cyan-200 flex items-center justify-center space-x-1.5 cursor-pointer"
-                      >
-                        <Brain className="w-3.5 h-3.5" />
-                        <span>Memory</span>
-                      </button>
-                      <button
-                        onClick={() => setIsTerminalOpen(true)}
-                        className="py-2 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-cyan-500/30 text-cyan-200 flex items-center justify-center space-x-1.5 cursor-pointer"
-                      >
-                        <Terminal className="w-3.5 h-3.5" />
-                        <span>{osCapabilities.shellName}</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
+                  <button
+                    onClick={() => setIsDrawerOpen(false)}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
+                    aria-label="Close workspace drawer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="flex-1 flex flex-col min-h-0">
+                  {renderDrawerBody('flex-1')}
+                </div>
+              </motion.aside>
+            )}
+          </AnimatePresence>
+        </>
+      )}
 
       {/* Modals for Shell & Long-Term Memory */}
       <TerminalDrawer

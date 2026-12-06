@@ -293,12 +293,21 @@ if (process.env.ATLAS_ALLOWED_ORIGIN) {
   }
 }
 
-function isAllowedOrigin(originHeader: string | undefined, hostHeader?: string): boolean {
+function isAllowedOrigin(
+  originHeader: string | undefined,
+  hostHeader?: string,
+  forwardedHost?: string
+): boolean {
   if (!originHeader) return true; // Non-browser local CLI/Electron main without Origin header (still requires token)
   const normalized = originHeader.trim();
   if (ALLOWED_BRIDGE_ORIGINS.has(normalized)) return true;
-  if (hostHeader) {
-    if (normalized === `http://${hostHeader}` || normalized === `https://${hostHeader}`) {
+  const candidateHosts = [hostHeader, forwardedHost]
+    .filter((h): h is string => Boolean(h && h.trim()))
+    .flatMap((h) => h.split(',').map((s) => s.trim()))
+    .filter(Boolean);
+
+  for (const h of candidateHosts) {
+    if (normalized === `http://${h}` || normalized === `https://${h}`) {
       return true;
     }
   }
@@ -3218,7 +3227,8 @@ app.get('/api/capabilities', async (_req: Request, res: Response) => {
 app.get('/api/bridge/session', (req: Request, res: Response) => {
   const origin = req.headers.origin;
   const host = req.get('host');
-  if (origin && !isAllowedOrigin(origin, host)) {
+  const forwardedHost = req.get('x-forwarded-host');
+  if (origin && !isAllowedOrigin(origin, host, forwardedHost)) {
     return res.status(403).json({ error: 'Origin not authorized for bridge session' });
   }
   res.setHeader('Cache-Control', 'no-store');
@@ -3296,7 +3306,10 @@ function attachWebSocketBridge(server: http.Server, pathFilter?: string) {
 
     const origin = req.headers.origin;
     const host = req.headers.host;
-    if (!isAllowedOrigin(origin, host)) {
+    const forwardedHost = Array.isArray(req.headers['x-forwarded-host'])
+      ? req.headers['x-forwarded-host'][0]
+      : req.headers['x-forwarded-host'];
+    if (!isAllowedOrigin(origin, host, forwardedHost)) {
       socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
       socket.destroy();
       return;
@@ -3447,6 +3460,9 @@ async function startServer() {
     return next(err);
   });
 
+  const mainServer = http.createServer(app);
+  attachWebSocketBridge(mainServer, '/ws');
+
   const distDir = path.join(__dirname, 'dist');
   const distIndex = path.join(distDir, 'index.html');
   const useStaticProd = process.env.NODE_ENV === 'production' && fs.existsSync(distIndex);
@@ -3454,7 +3470,10 @@ async function startServer() {
   if (!useStaticProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: mainServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -3464,9 +3483,6 @@ async function startServer() {
       res.sendFile(distIndex);
     });
   }
-
-  const mainServer = http.createServer(app);
-  attachWebSocketBridge(mainServer, '/ws');
 
   mainServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Atlas Floating HUD server running on http://0.0.0.0:${PORT}`);

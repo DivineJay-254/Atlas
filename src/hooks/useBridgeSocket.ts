@@ -33,7 +33,7 @@ export function useBridgeSocket() {
   const [bridgeStatus, setBridgeStatus] = useState<AgentBridgeStatus>({
     connected: false,
     wsConnected: false,
-    url: 'http://127.0.0.1:8765',
+    url: typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:3000',
     osLabel: 'Detecting...',
     capabilities: [],
     osCapabilities: FALLBACK_WEB_CAPABILITIES,
@@ -43,7 +43,9 @@ export function useBridgeSocket() {
 
   const wsRef = useRef<WebSocket | null>(null);
   const sessionRef = useRef<BridgeSessionInfo | null>(null);
+  const connectDelayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const unopenedFailuresRef = useRef(0);
   const mountedRef = useRef(true);
 
   const fetchCapabilities = useCallback(async () => {
@@ -65,11 +67,22 @@ export function useBridgeSocket() {
     }
   }, []);
 
-  const connectWebSocket = useCallback(async () => {
+  const connectWebSocket = useCallback(async (forceRetry = false) => {
     if (!mountedRef.current) return;
     if (wsRef.current && wsRef.current.readyState <= WebSocket.OPEN) return;
 
+    if (forceRetry) {
+      unopenedFailuresRef.current = 0;
+    }
+
+    // If WebSocket upgrade is blocked by an outer proxy, keep HTTP mode silently without console noise
+    if (unopenedFailuresRef.current >= 2) {
+      await fetchCapabilities();
+      return;
+    }
+
     const sessionRes = await safeFetchJson<BridgeSessionInfo>('/api/bridge/session');
+    if (!mountedRef.current) return;
     if (!sessionRes.ok || !sessionRes.data?.token) {
       await fetchCapabilities();
       return;
@@ -77,20 +90,23 @@ export function useBridgeSocket() {
 
     sessionRef.current = sessionRes.data;
     const token = encodeURIComponent(sessionRes.data.token);
-    const isLocalHost =
-      window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+    const isElectronHost = Boolean((window as any).atlasElectron?.isElectron);
 
-    // Prefer dedicated 127.0.0.1:8765 bridge when running locally; use same-origin /ws in cloud preview
+    // Use same-origin /ws in browser & preview so proxy/TLS works seamlessly; direct 8765 only in Electron
     const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const primaryWsUrl = isLocalHost
+    const wsPath = sessionRes.data.wsPath || '/ws';
+    const primaryWsUrl = isElectronHost
       ? `${sessionRes.data.bridgeWsUrl}?token=${token}`
-      : `${wsProto}//${window.location.host}${sessionRes.data.wsPath}?token=${token}`;
+      : `${wsProto}//${window.location.host}${wsPath}?token=${token}`;
 
     try {
       const ws = new WebSocket(primaryWsUrl);
+      let didOpen = false;
       wsRef.current = ws;
 
       ws.onopen = () => {
+        didOpen = true;
+        unopenedFailuresRef.current = 0;
         if (!mountedRef.current) {
           ws.close();
           return;
@@ -99,7 +115,7 @@ export function useBridgeSocket() {
           ...prev,
           connected: true,
           wsConnected: true,
-          url: isLocalHost ? sessionRes.data!.bridgeHttpUrl : window.location.origin,
+          url: isElectronHost ? sessionRes.data!.bridgeHttpUrl : window.location.origin,
           lastChecked: new Date().toLocaleTimeString(),
         }));
       };
@@ -113,7 +129,7 @@ export function useBridgeSocket() {
             setBridgeStatus({
               connected: true,
               wsConnected: true,
-              url: isLocalHost ? sessionRes.data!.bridgeHttpUrl : window.location.origin,
+              url: isElectronHost ? sessionRes.data!.bridgeHttpUrl : window.location.origin,
               platform: hs.platform,
               osLabel: hs.osLabel,
               isChromebook: hs.isChromebook,
@@ -139,21 +155,33 @@ export function useBridgeSocket() {
       };
 
       ws.onclose = () => {
-        wsRef.current = null;
+        if (wsRef.current === ws) {
+          wsRef.current = null;
+        }
         if (!mountedRef.current) return;
+
         setBridgeStatus((prev) => ({
           ...prev,
           wsConnected: false,
           lastChecked: new Date().toLocaleTimeString(),
         }));
+
+        if (!didOpen) {
+          unopenedFailuresRef.current += 1;
+          void fetchCapabilities();
+          // Avoid repeated preview console errors if WS upgrades are blocked upstream
+          if (unopenedFailuresRef.current >= 2) {
+            return;
+          }
+        }
+
         if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
         reconnectTimerRef.current = setTimeout(() => {
-          void connectWebSocket();
-        }, 6000);
+          void connectWebSocket(false);
+        }, didOpen ? 5000 : 12000);
       };
 
       ws.onerror = () => {
-        // Fallback capabilities probe if WS handshake is blocked by proxy
         void fetchCapabilities();
       };
     } catch {
@@ -164,14 +192,29 @@ export function useBridgeSocket() {
   useEffect(() => {
     mountedRef.current = true;
     void fetchCapabilities();
-    void connectWebSocket();
+
+    // Short delay avoids React StrictMode double-mount closing a CONNECTING socket before handshake
+    connectDelayTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        void connectWebSocket(false);
+      }
+    }, 120);
 
     return () => {
       mountedRef.current = false;
+      if (connectDelayTimerRef.current) clearTimeout(connectDelayTimerRef.current);
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
-      if (wsRef.current) {
-        wsRef.current.close();
-        wsRef.current = null;
+      const ws = wsRef.current;
+      wsRef.current = null;
+      if (ws) {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.close(1000, 'Component unmount');
+        } else if (ws.readyState === WebSocket.CONNECTING) {
+          ws.onopen = () => ws.close(1000, 'Cancelled on unmount');
+          ws.onerror = null;
+          ws.onclose = null;
+          ws.onmessage = null;
+        }
       }
     };
   }, [connectWebSocket, fetchCapabilities]);
@@ -179,10 +222,9 @@ export function useBridgeSocket() {
   const executeViaBridge = useCallback(
     async (toolName: string, args: Record<string, any> = {}): Promise<any> => {
       const session = sessionRef.current;
-      const isLocalHost =
-        window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+      const isElectronHost = Boolean((window as any).atlasElectron?.isElectron);
 
-      if (isLocalHost && session?.token) {
+      if (isElectronHost && session?.token) {
         const direct = await safeFetchJson<any>(`${session.bridgeHttpUrl}/execute`, {
           method: 'POST',
           headers: {
@@ -208,12 +250,16 @@ export function useBridgeSocket() {
     [fetchCapabilities]
   );
 
+  const refreshBridge = useCallback(() => {
+    void connectWebSocket(true);
+  }, [connectWebSocket]);
+
   return {
     bridgeStatus,
     osCapabilities: bridgeStatus.osCapabilities || FALLBACK_WEB_CAPABILITIES,
     openWindows,
     executeViaBridge,
-    refreshBridge: connectWebSocket,
+    refreshBridge,
     refreshCapabilities: fetchCapabilities,
   };
 }
