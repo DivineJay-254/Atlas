@@ -90,18 +90,23 @@ export const PipMiniHud: React.FC<PipMiniHudProps> = ({
       <div className="flex items-center gap-3 bg-slate-900/55 border border-cyan-500/20 rounded-2xl p-2.5">
         <button
           onClick={voice.toggleMic}
-          className={`relative w-12 h-12 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-all ${
+          className={`relative w-12 h-12 rounded-full shrink-0 cursor-pointer transition-all ${
             voice.isMicActive
-              ? 'bg-cyan-500/20 border-2 border-cyan-400 text-cyan-200 glow-cyan-sm'
-              : 'bg-slate-950 border border-slate-700 text-slate-400'
+              ? 'border-2 border-cyan-400 glow-cyan-sm'
+              : 'border border-slate-700'
           }`}
           title={voice.isMicActive ? 'Mute microphone' : 'Arm wake-word mic'}
         >
-          {voice.isMicActive ? (
-            <Mic className="w-5 h-5 text-cyan-300" />
-          ) : (
-            <MicOff className="w-5 h-5 text-slate-400" />
-          )}
+          <span className="absolute inset-0 overflow-hidden rounded-full bg-slate-950">
+            <img
+              src="/assets/atlas/atlas-face.jpg"
+              alt="Atlas"
+              className="w-full h-full object-cover object-[50%_30%] scale-125"
+            />
+          </span>
+          <span className="absolute -bottom-0.5 -right-0.5 flex items-center justify-center w-4 h-4 rounded-full bg-slate-950 border border-cyan-500/40 text-cyan-300">
+            {voice.isMicActive ? <Mic className="w-2.5 h-2.5" /> : <MicOff className="w-2.5 h-2.5 text-slate-400" />}
+          </span>
         </button>
 
         <div className="flex-1 min-w-0">

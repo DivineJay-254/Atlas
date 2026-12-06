@@ -1404,20 +1404,25 @@ export default function App() {
               <button
                 onClick={voice.toggleMic}
                 aria-label={voice.isMicActive ? 'Mute microphone' : 'Activate voice'}
-                className={`relative z-10 w-12 h-12 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+                className={`absolute inset-2 z-10 rounded-full border-2 transition-all cursor-pointer ${
                   voice.isMicActive
                     ? voice.isAwakeWindow
-                      ? 'bg-emerald-500/25 border-2 border-emerald-400 text-emerald-200 glow-cyan-sm'
-                      : 'bg-cyan-500/20 border-2 border-cyan-400 text-cyan-200 glow-cyan-sm'
-                    : 'bg-slate-900 border border-slate-700 text-slate-400 hover:border-cyan-400/60'
+                      ? 'border-emerald-400 glow-cyan-sm'
+                      : 'border-cyan-400 glow-cyan-sm'
+                    : 'border-slate-700 hover:border-cyan-400/60'
                 }`}
                 title={voice.isMicActive ? 'Mic active — tap to mute or say "shut up"' : 'Tap to activate mic'}
               >
-                {voice.isMicActive ? (
-                  <Mic className="w-5 h-5 text-cyan-300" />
-                ) : (
-                  <MicOff className="w-5 h-5 text-slate-400" />
-                )}
+                <span className="absolute inset-0 overflow-hidden rounded-full bg-slate-900">
+                  <img
+                    src="/assets/atlas/atlas-face.jpg"
+                    alt="Atlas"
+                    className="w-full h-full object-cover object-[50%_30%] scale-125"
+                  />
+                </span>
+                <span className="absolute -bottom-0.5 -right-0.5 flex items-center justify-center w-5 h-5 rounded-full bg-slate-950 border border-cyan-500/40 text-cyan-300">
+                  {voice.isMicActive ? <Mic className="w-3 h-3" /> : <MicOff className="w-3 h-3 text-slate-400" />}
+                </span>
               </button>
             </div>
 
