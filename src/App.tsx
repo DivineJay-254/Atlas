@@ -21,8 +21,6 @@ import {
   Unlock,
   KeyRound,
   Undo2,
-  Mic,
-  MicOff,
   PictureInPicture2,
   ChevronDown,
   ChevronUp,
@@ -46,6 +44,7 @@ import { DirectivesFeed } from './components/DirectivesFeed';
 import { TerminalDrawer } from './components/TerminalDrawer';
 import { MemoryModal } from './components/MemoryModal';
 import { PipMiniHud } from './components/PipMiniHud';
+import { FloatingRobot } from './components/FloatingRobot';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { useVoiceEngine } from './hooks/useVoiceEngine';
@@ -1288,12 +1287,18 @@ export default function App() {
           pipContainer
         )}
 
-      {/* Compact Floating HUD Card (~348px primary pill/card overlay) */}
-      <div
-        className={`w-[348px] max-w-[calc(100vw-24px)] rounded-3xl border border-cyan-500/30 bg-slate-950/82 backdrop-blur-2xl shadow-[0_24px_80px_rgba(0,0,0,0.72)] overflow-hidden transition-all duration-300 ${
-          isElectron ? 'ring-1 ring-cyan-400/20' : 'glow-cyan'
-        }`}
-      >
+      {/* Floating Atlas: avatar only; the HUD panel stays out of sight */}
+      <div className="relative w-[348px] max-w-[calc(100vw-24px)]">
+        <FloatingRobot
+          isMicActive={voice.isMicActive}
+          isAwakeWindow={voice.isAwakeWindow}
+          isBusy={status === 'COMPUTING'}
+          isSpeaking={status === 'SPEAKING'}
+          audioLevel={voice.audioLevel}
+          onToggleMic={voice.toggleMic}
+        />
+        <div className="hidden">
+
         {/* Top Compact Utility Strip (Draggable in Electron) */}
         <div className="electron-drag px-3.5 py-2.5 bg-slate-900/75 border-b border-cyan-500/15 flex items-center justify-between gap-2">
           <div className="flex items-center space-x-2 min-w-0">
@@ -1387,40 +1392,8 @@ export default function App() {
             </div>
           )}
 
-          {/* Orb + Waveform + Honorific + Speaker */}
+          {/* Waveform + Honorific + Speaker */}
           <div className="flex items-center gap-3">
-            <div className="relative w-16 h-16 flex items-center justify-center shrink-0">
-              <div
-                className={`absolute inset-0 rounded-full border border-dashed border-cyan-400/40 ${
-                  status === 'COMPUTING' ? 'animate-spin border-amber-400/70' : 'animate-[spin_18s_linear_infinite]'
-                }`}
-              />
-              <div
-                className="absolute inset-1 rounded-full border border-cyan-400/30 transition-transform duration-150"
-                style={{
-                  transform: voice.isMicActive ? `scale(${1 + voice.audioLevel * 0.0025})` : undefined,
-                }}
-              />
-              <button
-                onClick={voice.toggleMic}
-                aria-label={voice.isMicActive ? 'Mute microphone' : 'Activate voice'}
-                className={`relative z-10 w-12 h-12 rounded-full flex items-center justify-center transition-all cursor-pointer ${
-                  voice.isMicActive
-                    ? voice.isAwakeWindow
-                      ? 'bg-emerald-500/25 border-2 border-emerald-400 text-emerald-200 glow-cyan-sm'
-                      : 'bg-cyan-500/20 border-2 border-cyan-400 text-cyan-200 glow-cyan-sm'
-                    : 'bg-slate-900 border border-slate-700 text-slate-400 hover:border-cyan-400/60'
-                }`}
-                title={voice.isMicActive ? 'Mic active — tap to mute or say "shut up"' : 'Tap to activate mic'}
-              >
-                {voice.isMicActive ? (
-                  <Mic className="w-5 h-5 text-cyan-300" />
-                ) : (
-                  <MicOff className="w-5 h-5 text-slate-400" />
-                )}
-              </button>
-            </div>
-
             <div className="flex-1 min-w-0 space-y-1.5">
               <div className="flex items-center justify-between gap-1">
                 <span
@@ -2099,6 +2072,7 @@ export default function App() {
             </motion.div>
           )}
         </AnimatePresence>
+        </div>
       </div>
 
       {/* Modals for Shell & Long-Term Memory */}
