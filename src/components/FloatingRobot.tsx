@@ -1,14 +1,12 @@
 import React, { useState } from 'react';
-import { ChevronDown, ChevronUp, Mic, MicOff } from 'lucide-react';
+import { Mic, MicOff } from 'lucide-react';
 
 interface FloatingRobotProps {
   isMicActive: boolean;
   isAwakeWindow: boolean;
   isBusy: boolean;
   audioLevel: number;
-  isRevealed: boolean;
   onToggleMic: () => void;
-  onToggleReveal: () => void;
 }
 
 const MAX_TILT_DEG = 12;
@@ -18,9 +16,7 @@ export const FloatingRobot: React.FC<FloatingRobotProps> = ({
   isAwakeWindow,
   isBusy,
   audioLevel,
-  isRevealed,
   onToggleMic,
-  onToggleReveal,
 }) => {
   const [tilt, setTilt] = useState({ x: 0, y: 0 });
 
@@ -75,17 +71,6 @@ export const FloatingRobot: React.FC<FloatingRobotProps> = ({
           </span>
         </button>
       </div>
-
-      <button
-        type="button"
-        onClick={onToggleReveal}
-        aria-expanded={isRevealed}
-        aria-label={isRevealed ? 'Hide Atlas panel' : 'Show Atlas panel'}
-        title={isRevealed ? 'Hide Atlas panel' : 'Show Atlas panel'}
-        className="electron-no-drag absolute right-2 top-4 flex h-7 w-7 items-center justify-center rounded-full border border-cyan-500/40 bg-slate-950/90 text-cyan-300 hover:border-cyan-400/70 cursor-pointer transition-colors"
-      >
-        {isRevealed ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-      </button>
     </div>
   );
 };

@@ -77,7 +77,6 @@ export default function App() {
 
   // Floating HUD Drawer & Pop-Out PiP state
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
-  const [isHudRevealed, setIsHudRevealed] = useState(false);
   const [activeTab, setActiveTab] = useState<DrawerTab>('feed');
   const [pipContainer, setPipContainer] = useState<HTMLElement | null>(null);
   const [pipNotice, setPipNotice] = useState<string>('');
@@ -1288,26 +1287,17 @@ export default function App() {
           pipContainer
         )}
 
-      {/* Floating Atlas: 3D robot in front, HUD panel revealed behind it */}
-      <div className="group relative w-[348px] max-w-[calc(100vw-24px)]">
+      {/* Floating Atlas: avatar only; the HUD panel stays out of sight */}
+      <div className="relative w-[348px] max-w-[calc(100vw-24px)]">
         <FloatingRobot
           isMicActive={voice.isMicActive}
           isAwakeWindow={voice.isAwakeWindow}
           isBusy={status === 'COMPUTING'}
           audioLevel={voice.audioLevel}
-          isRevealed={isHudRevealed}
           onToggleMic={voice.toggleMic}
-          onToggleReveal={() => setIsHudRevealed((v) => !v)}
         />
-        <div
-          className={`absolute inset-x-0 top-40 rounded-3xl border border-cyan-500/30 bg-slate-950/82 backdrop-blur-2xl shadow-[0_24px_80px_rgba(0,0,0,0.72)] overflow-hidden transition-all duration-300 ${
-            isElectron ? 'ring-1 ring-cyan-400/20' : 'glow-cyan'
-          } ${
-            isHudRevealed || status === 'COMPUTING' || status === 'SPEAKING'
-              ? 'opacity-100 translate-y-0 pointer-events-auto'
-              : 'opacity-0 translate-y-3 pointer-events-none group-hover:opacity-100 group-hover:translate-y-0 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:translate-y-0 group-focus-within:pointer-events-auto'
-          }`}
-        >
+        <div className="hidden">
+
         {/* Top Compact Utility Strip (Draggable in Electron) */}
         <div className="electron-drag px-3.5 py-2.5 bg-slate-900/75 border-b border-cyan-500/15 flex items-center justify-between gap-2">
           <div className="flex items-center space-x-2 min-w-0">
