@@ -33,6 +33,8 @@ const MIN_DIRECTIVE_CHARS = 4;
 const ECHO_COOLDOWN_MS = 700;
 
 const WAKE_WORD_RE = /\b(?:hey\s+|ok(?:ay)?\s+)?atlas\b[,:\s]*/i;
+const INTERRUPT_SPEECH_RE =
+  /\b(?:(?:hey\s+|ok(?:ay)?\s+)?atlas[\s,]+(?:stop|wait|cancel|quiet|hush|hold\s+on)|stop\s+talking|quiet\s+down|shut\s+up|be\s+quiet|cancel\s+speech)\b/i;
 const SHUT_UP_RE =
   /\b(?:(?:hey\s+)?atlas[\s,]+)?(?:shut\s+up|be\s+quiet|quiet\s+down|stop\s+talking|stop\s+listening|mute\s+(?:the\s+)?mic|mic\s+off|go\s+to\s+sleep|silence)\b/i;
 const AMBIENT_FILLER_RE = /^(?:uh+|um+|ah+|eh+|hm+|mm+|oh+|yeah|yes|no|ok|okay|huh|hmm)$/i;
@@ -72,6 +74,7 @@ export function useVoiceEngine({
   const speechStartAtRef = useRef<number | null>(null);
   const micSuppressedByUserRef = useRef(false);
   const prevStatusRef = useRef(status);
+  const speakingStartedAtRef = useRef<number>(0);
   const speakingEndedAtRef = useRef<number>(0);
 
   const statusRef = useRef(status);
@@ -94,6 +97,9 @@ export function useVoiceEngine({
   onTitleChangeRef.current = onCommanderTitleChange;
 
   useEffect(() => {
+    if (prevStatusRef.current !== 'SPEAKING' && status === 'SPEAKING') {
+      speakingStartedAtRef.current = Date.now();
+    }
     if (prevStatusRef.current === 'SPEAKING' && status !== 'SPEAKING') {
       speakingEndedAtRef.current = Date.now();
     }
@@ -184,10 +190,14 @@ export function useVoiceEngine({
         }
         setWaveformBars(bars);
 
-        // Require sustained loud energy + awake window before acoustic barge-in
-        if (rms > 0.11 && statusRef.current === 'SPEAKING') {
+        // Require sustained loud energy + explicit awake window well after TTS starts
+        if (
+          rms > 0.18 &&
+          statusRef.current === 'SPEAKING' &&
+          Date.now() - speakingStartedAtRef.current > 900
+        ) {
           loudFrames += 1;
-          if (loudFrames >= 12 && Date.now() < awakeUntilRef.current) {
+          if (loudFrames >= 18 && Date.now() < awakeUntilRef.current) {
             triggerBargeInIfSpeaking();
             loudFrames = 0;
           }
@@ -375,14 +385,15 @@ export function useVoiceEngine({
           return;
         }
 
-        // Suppress self-echo while Atlas is speaking or right after TTS stops
+        // Suppress self-echo while Atlas is speaking or right after TTS stops.
+        // Only interrupt Atlas if an explicit interrupt phrase is spoken (not bare "Atlas" in its own reply).
         const now = Date.now();
         const inEchoCooldown =
           statusRef.current === 'SPEAKING' ||
           now - speakingEndedAtRef.current < ECHO_COOLDOWN_MS;
 
         if (inEchoCooldown) {
-          if (interim.trim() && WAKE_WORD_RE.test(interim)) {
+          if (combinedPreview && INTERRUPT_SPEECH_RE.test(combinedPreview)) {
             triggerBargeInIfSpeaking();
           } else {
             speechStartAtRef.current = null;
