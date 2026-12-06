@@ -1,0 +1,114 @@
+const { app, BrowserWindow, globalShortcut, screen } = require('electron');
+const path = require('path');
+const http = require('http');
+const { spawn } = require('child_process');
+
+const HUD_PORT = Number(process.env.PORT) || 3000;
+const HUD_URL = `http://127.0.0.1:${HUD_PORT}/?transparent=1`;
+
+let mainWindow = null;
+let serverProcess = null;
+
+function checkServerReady() {
+  return new Promise((resolve) => {
+    const req = http.get(`http://127.0.0.1:${HUD_PORT}/api/health`, (res) => {
+      res.resume();
+      resolve(res.statusCode === 200);
+    });
+    req.on('error', () => resolve(false));
+    req.setTimeout(800, () => {
+      req.destroy();
+      resolve(false);
+    });
+  });
+}
+
+async function ensureBackendRunning() {
+  if (await checkServerReady()) return;
+
+  const isWin = process.platform === 'win32';
+  const npxBin = isWin ? 'npx.cmd' : 'npx';
+  serverProcess = spawn(npxBin, ['tsx', 'server.ts'], {
+    cwd: path.resolve(__dirname, '..'),
+    env: { ...process.env, PORT: String(HUD_PORT) },
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+
+  for (let i = 0; i < 40; i++) {
+    if (await checkServerReady()) return;
+    await new Promise((r) => setTimeout(r, 300));
+  }
+}
+
+async function createFloatingHud() {
+  await ensureBackendRunning();
+
+  const display = screen.getPrimaryDisplay();
+  const { width: screenW, height: screenH } = display.workAreaSize;
+  const winW = 390;
+  const winH = 660;
+
+  mainWindow = new BrowserWindow({
+    width: winW,
+    height: winH,
+    minWidth: 348,
+    minHeight: 240,
+    x: Math.max(16, screenW - winW - 24),
+    y: Math.max(24, Math.round((screenH - winH) / 2)),
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    hasShadow: false,
+    resizable: true,
+    skipTaskbar: false,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  mainWindow.setAlwaysOnTop(true, 'floating');
+  mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  await mainWindow.loadURL(HUD_URL);
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+app.whenReady().then(async () => {
+  await createFloatingHud();
+
+  globalShortcut.register('Alt+Shift+A', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isVisible() && mainWindow.isFocused()) {
+      mainWindow.hide();
+    } else {
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      void createFloatingHud();
+    }
+  });
+});
+
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll();
+  if (serverProcess && !serverProcess.killed) {
+    serverProcess.kill();
+  }
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});

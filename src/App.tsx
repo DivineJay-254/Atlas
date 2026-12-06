@@ -1,14 +1,13 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   Send,
   Shield,
   Terminal,
-  Layers,
   Volume2,
   VolumeX,
   Sparkles,
-  Command,
-  Clock,
   Eye,
   EyeOff,
   Brain,
@@ -18,29 +17,41 @@ import {
   X,
   Mail,
   CheckCircle,
-  PlugZap,
-  Minimize2,
-  Maximize2,
-  ArrowRight,
-  Cpu,
-  Zap,
   Lock,
   Unlock,
   KeyRound,
   Undo2,
+  Mic,
+  MicOff,
+  PictureInPicture2,
+  ChevronDown,
+  ChevronUp,
+  Sun,
+  Sliders,
+  FolderKanban,
+  Wrench,
+  Settings,
+  MessageSquare,
+  Cpu,
+  HardDrive,
+  ArrowRight,
+  Play,
+  Trash2,
+  Radio,
+  Laptop,
+  Power,
+  AppWindow,
 } from 'lucide-react';
-import { ArcCore } from './components/ArcCore';
-import { TelemetryPanel } from './components/TelemetryPanel';
-import { WeatherWidget } from './components/WeatherWidget';
 import { DirectivesFeed } from './components/DirectivesFeed';
 import { TerminalDrawer } from './components/TerminalDrawer';
-import { CodebaseModal } from './components/CodebaseModal';
 import { MemoryModal } from './components/MemoryModal';
-import { AmbientHud } from './components/AmbientHud';
+import { PipMiniHud } from './components/PipMiniHud';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { useVoiceEngine } from './hooks/useVoiceEngine';
+import { useBridgeSocket } from './hooks/useBridgeSocket';
 import { safeFetchJson } from './utils/safeFetchJson';
 import {
-  AgentBridgeStatus,
   AtlasModelId,
   MemoryPreferences,
   MemoryState,
@@ -50,10 +61,12 @@ import {
   PredictiveIntent,
   ProactiveAlert,
   SecurityStatus,
-  SubAgentStatus,
+  SynthesizedSkill,
   SystemSpecs,
   WeatherData,
 } from './types';
+
+type DrawerTab = 'feed' | 'controls' | 'skills' | 'settings';
 
 export default function App() {
   const [commanderTitle, setCommanderTitle] = useState<'Sir' | 'Madam'>('Sir');
@@ -62,8 +75,45 @@ export default function App() {
   const [status, setStatus] = useState<'IDLE' | 'LISTENING' | 'COMPUTING' | 'SPEAKING'>('IDLE');
   const [isAudioMuted, setIsAudioMuted] = useState(false);
   const [playingAudioId, setPlayingAudioId] = useState<string | null>(null);
-  const [isAmbientMode, setIsAmbientMode] = useState(false);
-  const [isExecutingTools, setIsExecutingTools] = useState(false);
+
+  // Floating HUD Drawer & Pop-Out PiP state
+  const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<DrawerTab>('feed');
+  const [pipContainer, setPipContainer] = useState<HTMLElement | null>(null);
+  const [pipNotice, setPipNotice] = useState<string>('');
+  const pipWindowRef = useRef<Window | null>(null);
+
+  // Detect frameless transparent Electron host
+  const isElectron = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      Boolean((window as any).atlasElectron?.isElectron) ||
+      new URLSearchParams(window.location.search).get('transparent') === '1'
+    );
+  }, []);
+
+  useEffect(() => {
+    if (isElectron) {
+      document.documentElement.classList.add('electron-transparent');
+      document.body.classList.add('electron-transparent');
+    } else {
+      document.documentElement.classList.remove('electron-transparent');
+      document.body.classList.remove('electron-transparent');
+    }
+  }, [isElectron]);
+
+  // Consolidated cross-platform bridge + WebSocket handshake
+  const {
+    bridgeStatus,
+    osCapabilities,
+    openWindows,
+    executeViaBridge,
+    refreshBridge,
+  } = useBridgeSocket();
+
+  const [volumeLevel, setVolumeLevel] = useState(65);
+  const [brightnessLevel, setBrightnessLevel] = useState(80);
+  const [controlFeedback, setControlFeedback] = useState<string>('');
 
   const [inputDirective, setInputDirective] = useState('');
   const [messages, setMessages] = useState<Message[]>([
@@ -71,7 +121,7 @@ export default function App() {
       id: 'init-1',
       role: 'assistant',
       content:
-        'Atlas online, sir. Real-time telemetry, predictive intent engine, self-healing skill synthesizer, and full-duplex voice control are armed.',
+        'Atlas Floating Co-Pilot armed, sir. Always-on wake word, cross-platform OS orchestration, and Document PiP are ready.',
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       commanderTitle: 'Sir',
       modelUsed: 'gemini-4-hydrogen',
@@ -80,8 +130,6 @@ export default function App() {
 
   const [systemSpecs, setSystemSpecs] = useState<SystemSpecs | null>(null);
   const [weatherData, setWeatherData] = useState<WeatherData | null>(null);
-  const [isLoadingSpecs, setIsLoadingSpecs] = useState(false);
-  const [isLoadingWeather, setIsLoadingWeather] = useState(false);
   const [deviceCoords, setDeviceCoords] = useState<{ lat?: number; lon?: number }>({});
 
   const [memoryState, setMemoryState] = useState<MemoryState | null>(null);
@@ -91,14 +139,12 @@ export default function App() {
     battery: 20,
   });
 
+  const [customSkills, setCustomSkills] = useState<SynthesizedSkill[]>([]);
+  const [newSkillPrompt, setNewSkillPrompt] = useState('');
+
   const [activeAlert, setActiveAlert] = useState<ProactiveAlert | null>(null);
   const [pendingDrafts, setPendingDrafts] = useState<PendingEmailDraft[]>([]);
   const [anticipatedIntent, setAnticipatedIntent] = useState<PredictiveIntent | null>(null);
-  const [bridgeStatus, setBridgeStatus] = useState<AgentBridgeStatus>({
-    connected: false,
-    url: 'http://localhost:8765',
-    lastChecked: '',
-  });
 
   // Screen Vision State
   const [isScreenSharing, setIsScreenSharing] = useState(false);
@@ -109,7 +155,6 @@ export default function App() {
 
   // Modals & Security PIN Gate
   const [isTerminalOpen, setIsTerminalOpen] = useState(false);
-  const [isCodebaseOpen, setIsCodebaseOpen] = useState(false);
   const [isMemoryOpen, setIsMemoryOpen] = useState(false);
   const [securityStatus, setSecurityStatus] = useState<SecurityStatus>({
     locked: false,
@@ -125,8 +170,6 @@ export default function App() {
   const [pinError, setPinError] = useState('');
   const [isSubmittingPin, setIsSubmittingPin] = useState(false);
 
-  const [currentTime, setCurrentTime] = useState<string>('');
-
   const currentAudioRef = useRef<HTMLAudioElement | null>(null);
   const speechUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const speechSafetyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -137,18 +180,6 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const isAudioMutedRef = useRef(isAudioMuted);
   isAudioMutedRef.current = isAudioMuted;
-
-  // Real-time clock
-  useEffect(() => {
-    const updateTime = () => {
-      setCurrentTime(
-        new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-      );
-    };
-    updateTime();
-    const interval = setInterval(updateTime, 1000);
-    return () => clearInterval(interval);
-  }, []);
 
   // Full-duplex Barge-In Interruption
   const handleBargeIn = useCallback(() => {
@@ -236,7 +267,6 @@ export default function App() {
         finalize();
       };
 
-      // Guard against browser speechSynthesis stalls where onend fails to fire
       speechSafetyTimerRef.current = setTimeout(finalize, 20_000);
       window.speechSynthesis.speak(utterance);
     },
@@ -357,6 +387,13 @@ export default function App() {
     }
   }, []);
 
+  const fetchSkills = useCallback(async () => {
+    const res = await safeFetchJson<{ status: string; skills: SynthesizedSkill[] }>('/api/skills');
+    if (res.ok && res.data?.skills) {
+      setCustomSkills(res.data.skills);
+    }
+  }, []);
+
   const fetchPendingDrafts = useCallback(async () => {
     const res = await safeFetchJson<{ drafts: PendingEmailDraft[] }>('/api/email/pending');
     if (res.ok && res.data) {
@@ -391,65 +428,18 @@ export default function App() {
     }
   }, []);
 
-  // Probe both server-side bridge and browser-local localhost:8765 bridge safely
-  const checkLocalAgentBridge = useCallback(async () => {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 1200);
-      const localRes = await safeFetchJson<any>('http://localhost:8765/health', {
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
-      if (localRes.ok && localRes.data) {
-        setBridgeStatus({
-          connected: true,
-          url: 'http://localhost:8765',
-          platform: localRes.data?.platform || 'Windows',
-          capabilities: localRes.data?.capabilities || [],
-          securityLocked: Boolean(localRes.data?.security_locked),
-          rollbackCount: Number(localRes.data?.rollback_count || 0),
-          lastChecked: new Date().toLocaleTimeString(),
-        });
-        return;
-      }
-    } catch {
-      // Fall back to server check
-    }
-
-    const res = await safeFetchJson<AgentBridgeStatus>('/api/agent/status');
-    if (res.ok && res.data) {
-      setBridgeStatus(res.data);
-    } else {
-      setBridgeStatus((prev) => ({
-        ...prev,
-        connected: false,
-        lastChecked: new Date().toLocaleTimeString(),
-      }));
-    }
-  }, []);
-
-  const fetchTelemetry = useCallback(async (quiet = false) => {
-    if (!quiet) setIsLoadingSpecs(true);
-    try {
-      const res = await safeFetchJson<{ status: string; specs: SystemSpecs }>('/api/telemetry/live');
-      if (res.ok && res.data?.status === 'success' && res.data.specs) {
-        setSystemSpecs(res.data.specs);
-      }
-    } finally {
-      if (!quiet) setIsLoadingSpecs(false);
+  const fetchTelemetry = useCallback(async () => {
+    const res = await safeFetchJson<{ status: string; specs: SystemSpecs }>('/api/telemetry/live');
+    if (res.ok && res.data?.status === 'success' && res.data.specs) {
+      setSystemSpecs(res.data.specs);
     }
   }, []);
 
   const fetchWeather = useCallback(async (coords?: { lat?: number; lon?: number }) => {
-    setIsLoadingWeather(true);
-    try {
-      const q = coords?.lat && coords?.lon ? `?lat=${coords.lat}&lon=${coords.lon}` : '';
-      const res = await safeFetchJson<WeatherData & { error?: string }>(`/api/weather${q}`);
-      if (res.ok && res.data && !res.data.error) {
-        setWeatherData(res.data);
-      }
-    } finally {
-      setIsLoadingWeather(false);
+    const q = coords?.lat && coords?.lon ? `?lat=${coords.lat}&lon=${coords.lon}` : '';
+    const res = await safeFetchJson<WeatherData & { error?: string }>(`/api/weather${q}`);
+    if (res.ok && res.data && !res.data.error) {
+      setWeatherData(res.data);
     }
   }, []);
 
@@ -461,9 +451,7 @@ export default function App() {
           setDeviceCoords(coords);
           fetchWeather(coords);
         },
-        () => {
-          fetchWeather();
-        },
+        () => fetchWeather(),
         { timeout: 4000 }
       );
     } else {
@@ -475,19 +463,10 @@ export default function App() {
     fetchPendingDrafts();
     fetchPredictiveIntent();
     fetchSecurityState();
-    checkLocalAgentBridge();
+    fetchSkills();
 
-    const telemetryInterval = setInterval(() => {
-      fetchTelemetry(true);
-    }, 5000);
-
-    const predictiveInterval = setInterval(() => {
-      fetchPredictiveIntent();
-    }, 30_000);
-
-    const bridgeInterval = setInterval(() => {
-      checkLocalAgentBridge();
-    }, 15_000);
+    const telemetryInterval = setInterval(fetchTelemetry, 6000);
+    const predictiveInterval = setInterval(fetchPredictiveIntent, 30_000);
 
     const evtSource = new EventSource('/api/alerts/stream');
     evtSource.onmessage = (event) => {
@@ -515,13 +494,12 @@ export default function App() {
       }
     };
     evtSource.onerror = () => {
-      // Quietly allow EventSource auto-reconnect when backend restarts or is offline
+      // EventSource auto-reconnects silently
     };
 
     return () => {
       clearInterval(telemetryInterval);
       clearInterval(predictiveInterval);
-      clearInterval(bridgeInterval);
       evtSource.close();
     };
   }, [
@@ -531,10 +509,80 @@ export default function App() {
     fetchPendingDrafts,
     fetchPredictiveIntent,
     fetchSecurityState,
-    checkLocalAgentBridge,
+    fetchSkills,
     playSpeech,
     commanderTitle,
   ]);
+
+  // Document Picture-in-Picture Pop-Out Mini Window
+  const handleTogglePip = async () => {
+    setPipNotice('');
+    if (pipWindowRef.current && !pipWindowRef.current.closed) {
+      pipWindowRef.current.close();
+      pipWindowRef.current = null;
+      setPipContainer(null);
+      return;
+    }
+
+    const docPip = (window as any).documentPictureInPicture;
+    if (!docPip || typeof docPip.requestWindow !== 'function') {
+      setPipNotice(
+        'Document PiP requires Chromium 116+ (Chrome, Edge, or Chromebook) outside restricted iframes.'
+      );
+      return;
+    }
+
+    try {
+      const pipWin: Window = await docPip.requestWindow({
+        width: 350,
+        height: 290,
+      });
+      pipWindowRef.current = pipWin;
+      pipWin.document.documentElement.className = 'dark';
+      pipWin.document.body.className = 'bg-[#050714] text-slate-100 m-0 p-0 overflow-hidden';
+
+      // Copy stylesheets so Tailwind v4 + custom cyber utilities apply cleanly inside PiP window
+      Array.from(document.styleSheets).forEach((sheet) => {
+        try {
+          if (sheet.href) {
+            const link = pipWin.document.createElement('link');
+            link.rel = 'stylesheet';
+            link.href = sheet.href;
+            pipWin.document.head.appendChild(link);
+          } else {
+            const rules = Array.from(sheet.cssRules || [])
+              .map((r) => r.cssText)
+              .join('\n');
+            const style = pipWin.document.createElement('style');
+            style.textContent = rules;
+            pipWin.document.head.appendChild(style);
+          }
+        } catch {
+          // Cross-origin stylesheet copy skipped
+        }
+      });
+
+      const mount = pipWin.document.createElement('div');
+      mount.id = 'atlas-pip-root';
+      pipWin.document.body.appendChild(mount);
+      setPipContainer(mount);
+
+      pipWin.addEventListener('pagehide', () => {
+        pipWindowRef.current = null;
+        setPipContainer(null);
+      });
+    } catch (err: any) {
+      setPipNotice(err?.message || 'Unable to launch Document Picture-in-Picture window.');
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (pipWindowRef.current && !pipWindowRef.current.closed) {
+        pipWindowRef.current.close();
+      }
+    };
+  }, []);
 
   const handleCommanderTitleChange = useCallback(async (nextTitle: 'Sir' | 'Madam') => {
     setCommanderTitle(nextTitle);
@@ -563,12 +611,17 @@ export default function App() {
     });
   };
 
-  const handleTestAlert = async () => {
-    await safeFetchJson('/api/alerts/test', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ category: 'cpu' }),
-    });
+  // OS Hardware Action Helper (via authenticated bridge / /api/tools/execute)
+  const runOsAction = async (action: string, params: Record<string, any> = {}) => {
+    setControlFeedback('Executing...');
+    const res = await executeViaBridge('os_control', { action, ...params });
+    if (res?.status === 'pin_required') {
+      await fetchSecurityState();
+      setControlFeedback(res.message || 'Security PIN required.');
+    } else {
+      setControlFeedback(res?.message || res?.error || `Action '${action}' completed.`);
+    }
+    return res;
   };
 
   // Email Confirmation Gate Handlers
@@ -584,7 +637,9 @@ export default function App() {
       const pinMsg: Message = {
         id: `mail-pin-${Date.now()}`,
         role: 'assistant',
-        content: res.data?.message || `Security Lock active: enter your PIN to send email to ${draft.to}, ${commanderTitle}.`,
+        content:
+          res.data?.message ||
+          `Security Lock active: enter your PIN to send email to ${draft.to}, ${commanderTitle}.`,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         commanderTitle,
         modelUsed: 'Security PIN Gate',
@@ -597,23 +652,6 @@ export default function App() {
       return;
     }
 
-    if (bridgeStatus.connected) {
-      fetch(`${bridgeStatus.url}/execute`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          toolName: 'email_assistant',
-          args: {
-            action: 'send',
-            to: draft.to,
-            subject: draft.subject,
-            body: draft.body,
-            confirmed: true,
-          },
-        }),
-      }).catch(() => {});
-    }
-
     await fetchPendingDrafts();
     await fetchPredictiveIntent();
     await fetchSecurityState();
@@ -621,8 +659,7 @@ export default function App() {
     const msg: Message = {
       id: `mail-ok-${Date.now()}`,
       role: 'assistant',
-      content:
-        res.data?.message || `Email to ${draft.to} authorized and dispatched, ${commanderTitle}.`,
+      content: res.data?.message || `Email to ${draft.to} authorized and dispatched, ${commanderTitle}.`,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       commanderTitle,
       modelUsed: 'Email Safety Gate',
@@ -682,7 +719,7 @@ export default function App() {
     }
 
     if (!navigator.mediaDevices?.getDisplayMedia) {
-      setVisionStatusNote('Display capture blocked by browser policy — use Upload Frame.');
+      setVisionStatusNote('Display capture blocked — use Upload Frame.');
       return;
     }
 
@@ -696,14 +733,12 @@ export default function App() {
         screenVideoRef.current.srcObject = stream;
         await screenVideoRef.current.play();
       }
-      stream.getVideoTracks()[0].onended = () => {
-        stopScreenShare();
-      };
+      stream.getVideoTracks()[0].onended = () => stopScreenShare();
       setIsScreenSharing(true);
-      setVisionStatusNote('Live screen vision feed active.');
+      setVisionStatusNote('Live vision feed active.');
       setTimeout(() => captureFrameFromVideo(), 400);
     } catch {
-      setVisionStatusNote('Screen share cancelled or restricted — you can upload a frame instead.');
+      setVisionStatusNote('Screen share cancelled — upload a frame instead.');
     }
   };
 
@@ -726,9 +761,7 @@ export default function App() {
         });
 
         if (!res.ok || !res.data) {
-          if (!autoMode) {
-            setVisionStatusNote(res.error || 'Vision analysis failed.');
-          }
+          if (!autoMode) setVisionStatusNote(res.error || 'Vision analysis failed.');
           return;
         }
 
@@ -763,9 +796,7 @@ export default function App() {
     if (!autoVisionWatch || !isScreenSharing) return;
     const interval = setInterval(() => {
       const frame = captureFrameFromVideo();
-      if (frame) {
-        analyzeScreenFrame(frame, true);
-      }
+      if (frame) analyzeScreenFrame(frame, true);
     }, 12_000);
     return () => clearInterval(interval);
   }, [autoVisionWatch, isScreenSharing, captureFrameFromVideo, analyzeScreenFrame]);
@@ -778,45 +809,13 @@ export default function App() {
       const result = typeof reader.result === 'string' ? reader.result : '';
       if (result) {
         setLatestSnapshotPreview(result);
-        setVisionStatusNote(`Uploaded frame "${file.name}" — running Gemini Vision...`);
+        setVisionStatusNote(`Analyzing "${file.name}"...`);
         analyzeScreenFrame(result, false);
       }
     };
     reader.readAsDataURL(file);
     e.target.value = '';
   };
-
-  // Relay queued desktop tool calls to browser-local localhost:8765 bridge when connected
-  const relayToolCallsToLocalBridge = useCallback(
-    async (toolCalls: any[]) => {
-      if (!bridgeStatus.connected || !Array.isArray(toolCalls)) return;
-      const bridgeTools = new Set([
-        'browser_control',
-        'play_youtube_music',
-        'media_control',
-        'os_control',
-        'undo_last_action',
-        'run_protocol',
-        'skill_synthesizer',
-        'click_screen_coordinates',
-        'type_text',
-        'focus_window',
-        'get_active_windows',
-        'open_application',
-      ]);
-
-      for (const tc of toolCalls) {
-        if (bridgeTools.has(tc.name) && tc.result?.action_id) {
-          fetch(`${bridgeStatus.url}/execute`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ toolName: tc.name, args: tc.args || {} }),
-          }).catch(() => {});
-        }
-      }
-    },
-    [bridgeStatus]
-  );
 
   // Security Lock & PIN Gate Handlers
   const handleToggleSecurityLock = async () => {
@@ -899,7 +898,7 @@ export default function App() {
       const errMsg: Message = {
         id: `pin-err-${Date.now()}`,
         role: 'assistant',
-        content: res.data?.error || res.error || `Security PIN rejected, ${commanderTitle}. Action remains paused.`,
+        content: res.data?.error || res.error || `Security PIN rejected, ${commanderTitle}.`,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         commanderTitle,
         modelUsed: 'Security PIN Gate',
@@ -914,16 +913,6 @@ export default function App() {
       delete next[actionId];
       return next;
     });
-
-    if (res.data?.executed?.toolName && res.data?.result?.action_id && bridgeStatus.connected) {
-      relayToolCallsToLocalBridge([
-        {
-          name: res.data.executed.toolName,
-          args: {},
-          result: res.data.result,
-        },
-      ]);
-    }
 
     await fetchPendingDrafts();
     await fetchSecurityState();
@@ -971,7 +960,6 @@ export default function App() {
 
     const lower = text.toLowerCase();
 
-    // Direct voice/text mute ("shut up") and unmute ("mic on") commands
     if (
       /^(?:(?:hey\s+)?atlas[\s,]+)?(?:shut\s+up|be\s+quiet|quiet\s+down|stop\s+talking|stop\s+listening|mute\s+(?:the\s+)?mic|mic\s+off|go\s+to\s+sleep|silence)[.!?]*$/i.test(
         text
@@ -979,7 +967,7 @@ export default function App() {
     ) {
       setInputDirective('');
       handleBargeIn();
-      voice.muteMic('Mic muted ("shut up") — tap orb or type "mic on" to resume');
+      voice.muteMic('Mic muted ("shut up") — tap orb or say/type "mic on"');
       setMessages((prev) => [
         ...prev,
         {
@@ -992,7 +980,7 @@ export default function App() {
         {
           id: `mute-${Date.now()}`,
           role: 'assistant',
-          content: `Standing down microphone and audio output, ${commanderTitle}. Say or type "mic on" or tap the Arc Core when you need me again.`,
+          content: `Standing down microphone and audio output, ${commanderTitle}. Say or type "mic on" or tap the Orb when you need me again.`,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
           commanderTitle,
           modelUsed: 'Voice Control',
@@ -1034,7 +1022,6 @@ export default function App() {
       return;
     }
 
-    // Voice / Text Security PIN authorization shortcut (masked from chat transcript)
     const pinUnlockMatch = text.match(/^(?:unlock\s+(?:with\s+)?pin)\s*[:=]?\s*(\S+)$/i);
     if (pinUnlockMatch) {
       setInputDirective('');
@@ -1047,7 +1034,9 @@ export default function App() {
       const replyMsg: Message = {
         id: `pin-unlock-${Date.now()}`,
         role: 'assistant',
-        content: res.ok ? res.data?.message || `Security Lock disarmed, ${commanderTitle}.` : res.data?.error || 'Invalid Security PIN.',
+        content: res.ok
+          ? res.data?.message || `Security Lock disarmed, ${commanderTitle}.`
+          : res.data?.error || 'Invalid Security PIN.',
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         commanderTitle,
         modelUsed: 'Security PIN Gate',
@@ -1088,7 +1077,6 @@ export default function App() {
       return;
     }
 
-    // Voice shortcut for Email Safety Gate confirmation/cancellation
     if (pendingDrafts.length > 0) {
       if (lower === 'confirm send' || lower === 'confirm email' || lower === 'authorize send') {
         setInputDirective('');
@@ -1102,7 +1090,6 @@ export default function App() {
       }
     }
 
-    // Voice confirmation for Predictive Intent ("Proceed")
     if (
       anticipatedIntent &&
       ['proceed', 'go ahead', 'do it', 'execute anticipated action', 'approve'].includes(lower)
@@ -1116,7 +1103,6 @@ export default function App() {
 
     setInputDirective('');
     setStatus('COMPUTING');
-    setIsExecutingTools(true);
 
     let activeFrame: string | null = null;
     if (isScreenSharing) {
@@ -1181,7 +1167,6 @@ export default function App() {
       }
 
       if (data?.toolCalls) {
-        relayToolCallsToLocalBridge(data.toolCalls);
         for (const tc of data.toolCalls) {
           if (tc.name === 'get_system_specs' && tc.result?.cpu) {
             setSystemSpecs(tc.result);
@@ -1189,6 +1174,8 @@ export default function App() {
             setWeatherData(tc.result);
           } else if (tc.name === 'email_assistant') {
             fetchPendingDrafts();
+          } else if (tc.name === 'skill_synthesizer') {
+            fetchSkills();
           }
         }
       }
@@ -1206,12 +1193,9 @@ export default function App() {
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         commanderTitle,
         modelUsed: 'Subsystem Diagnostics',
-        isProactiveAlert: false,
       };
       setMessages((prev) => [...prev, errMsg]);
       setStatus('IDLE');
-    } finally {
-      setIsExecutingTools(false);
     }
   };
 
@@ -1253,23 +1237,20 @@ export default function App() {
     setVoicePitchHz,
   });
 
-  // Compute Active Sub-Agent Status (Orchestrator / Sentinel / Executor)
-  const subAgents: SubAgentStatus = useMemo(() => {
-    const sentinelAlert = Boolean(activeAlert || isAnalyzingVision);
-    return {
-      orchestrator: status === 'COMPUTING' || status === 'SPEAKING' || Boolean(anticipatedIntent) ? 'active' : 'standby',
-      sentinel: sentinelAlert ? 'alert' : isScreenSharing || systemSpecs ? 'active' : 'standby',
-      executor: isExecutingTools || bridgeStatus.connected ? 'active' : 'standby',
-    };
-  }, [status, anticipatedIntent, activeAlert, isAnalyzingVision, isScreenSharing, systemSpecs, isExecutingTools, bridgeStatus.connected]);
-
   const latestAssistantReply = useMemo(() => {
     const last = [...messages].reverse().find((m) => m.role === 'assistant');
     return last?.content || 'Standing by.';
   }, [messages]);
 
+  const pendingAttentionCount = pendingDrafts.length + pendingPinActions.length;
+  const hw = osCapabilities.hardwareControls;
+
   return (
-    <div className="min-h-screen bg-[#050714] text-slate-100 flex flex-col cyber-grid relative overflow-x-hidden">
+    <div
+      className={`min-h-screen w-full flex flex-col items-center justify-center p-3 relative ${
+        isElectron ? 'bg-transparent' : 'bg-[#050714] cyber-grid'
+      }`}
+    >
       <video ref={screenVideoRef} className="hidden" muted playsInline />
       <input
         ref={fileInputRef}
@@ -1279,275 +1260,291 @@ export default function App() {
         className="hidden"
       />
 
-      <div className="fixed inset-0 pointer-events-none scanline opacity-60 z-30" />
+      {/* Document Picture-in-Picture Live Portal */}
+      {pipContainer &&
+        createPortal(
+          <PipMiniHud
+            status={status}
+            osLabel={osCapabilities.osLabel}
+            commanderTitle={commanderTitle}
+            voice={voice}
+            isAudioMuted={isAudioMuted}
+            onToggleAudioMute={() => {
+              const next = !isAudioMuted;
+              setIsAudioMuted(next);
+              if (next) handleBargeIn();
+            }}
+            securityLocked={securityStatus.locked}
+            latestReply={latestAssistantReply}
+            inputDirective={inputDirective}
+            onInputChange={setInputDirective}
+            onSendDirective={handleSendDirective}
+            onClosePip={() => {
+              if (pipWindowRef.current && !pipWindowRef.current.closed) {
+                pipWindowRef.current.close();
+              }
+            }}
+          />,
+          pipContainer
+        )}
 
-      {/* Top Holographic Navigation Bar */}
-      <header className="sticky top-0 z-40 bg-slate-950/80 border-b border-cyan-500/20 backdrop-blur-md px-6 py-3">
-        <div className="max-w-7xl mx-auto flex items-center justify-between gap-2">
-          <div className="flex items-center space-x-3">
-            <div className="w-9 h-9 rounded-xl bg-cyan-500/10 border border-cyan-400/40 flex items-center justify-center glow-cyan-sm">
-              <Shield className="w-5 h-5 text-cyan-300" />
+      {/* Compact Floating HUD Card (~348px primary pill/card overlay) */}
+      <div
+        className={`w-[348px] max-w-[calc(100vw-24px)] rounded-3xl border border-cyan-500/30 bg-slate-950/82 backdrop-blur-2xl shadow-[0_24px_80px_rgba(0,0,0,0.72)] overflow-hidden transition-all duration-300 ${
+          isElectron ? 'ring-1 ring-cyan-400/20' : 'glow-cyan'
+        }`}
+      >
+        {/* Top Compact Utility Strip (Draggable in Electron) */}
+        <div className="electron-drag px-3.5 py-2.5 bg-slate-900/75 border-b border-cyan-500/15 flex items-center justify-between gap-2">
+          <div className="flex items-center space-x-2 min-w-0">
+            <div className="w-6 h-6 rounded-lg bg-cyan-500/15 border border-cyan-400/40 flex items-center justify-center shrink-0">
+              <Shield className="w-3.5 h-3.5 text-cyan-300" />
             </div>
-            <div>
-              <div className="flex items-center space-x-2">
-                <h1 className="font-cyber text-xl font-bold tracking-wider text-slate-100 text-glow-cyan">
-                  ATLAS COMMAND CENTER
-                </h1>
-                <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 rounded">
-                  v2.5 CO-PILOT
+            <div className="min-w-0">
+              <div className="flex items-center space-x-1.5">
+                <span className="font-cyber text-sm font-bold tracking-wider text-slate-100">
+                  ATLAS
+                </span>
+                <span
+                  className={`px-1.5 py-0.5 rounded font-mono text-[9px] font-semibold border whitespace-nowrap ${
+                    bridgeStatus.wsConnected
+                      ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300'
+                      : 'bg-slate-900 border-slate-700 text-slate-300'
+                  }`}
+                  title={`Connected platform: ${osCapabilities.osLabel}`}
+                >
+                  {osCapabilities.isChromebook
+                    ? 'Chromebook'
+                    : osCapabilities.platform === 'darwin'
+                    ? 'macOS'
+                    : osCapabilities.platform === 'win32'
+                    ? 'Windows'
+                    : osCapabilities.osLabel}
                 </span>
               </div>
-              <p className="font-mono text-[10px] text-slate-400 hidden sm:block">
-                Predictive Intent · Self-Healing Skill Synthesizer · Ambient Orb · Local Bridge
-              </p>
             </div>
           </div>
 
-          {/* Sub-Agent & Bridge Indicators */}
-          <div className="hidden xl:flex items-center space-x-2 font-mono text-xs">
-            <div className="flex items-center space-x-1 bg-slate-900/70 px-2.5 py-1 rounded-lg border border-slate-800 text-[10px]">
-              <span
-                className={`flex items-center space-x-1 px-1.5 py-0.5 rounded ${
-                  subAgents.orchestrator === 'active' ? 'text-cyan-300 bg-cyan-500/15' : 'text-slate-400'
-                }`}
-                title="Orchestrator Sub-Agent (Reasoning & Predictive Intent)"
-              >
-                <Cpu className="w-3 h-3" />
-                <span>ORCH</span>
-              </span>
-              <span
-                className={`flex items-center space-x-1 px-1.5 py-0.5 rounded ${
-                  subAgents.sentinel === 'alert'
-                    ? 'text-amber-300 bg-amber-500/20'
-                    : subAgents.sentinel === 'active'
-                    ? 'text-emerald-300 bg-emerald-500/15'
-                    : 'text-slate-400'
-                }`}
-                title="Sentinel Sub-Agent (Proactive Watcher & Screen Vision)"
-              >
-                <Shield className="w-3 h-3" />
-                <span>SENT</span>
-              </span>
-              <span
-                className={`flex items-center space-x-1 px-1.5 py-0.5 rounded ${
-                  subAgents.executor === 'active' ? 'text-purple-300 bg-purple-500/15' : 'text-slate-400'
-                }`}
-                title="Executor Sub-Agent (Desktop Bridge & Skill Synthesizer)"
-              >
-                <Zap className="w-3 h-3" />
-                <span>EXEC</span>
-              </span>
-            </div>
+          <div className="electron-no-drag flex items-center space-x-1 shrink-0">
+            <OfflineIndicator />
+            <PWAInstallButton />
+
+            <button
+              onClick={handleTogglePip}
+              className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
+                pipContainer
+                  ? 'bg-cyan-500/25 border-cyan-400/60 text-cyan-200'
+                  : 'bg-slate-900/80 border-slate-700/80 text-slate-300 hover:border-cyan-400/50 hover:text-cyan-200'
+              }`}
+              title="Pop-Out Mini Window (Always-on-Top Document Picture-in-Picture)"
+            >
+              <PictureInPicture2 className="w-3.5 h-3.5" />
+            </button>
 
             <button
               onClick={handleToggleSecurityLock}
-              className={`flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer transition-colors ${
+              className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
                 securityStatus.locked
                   ? 'bg-amber-950/60 border-amber-400/50 text-amber-300'
-                  : 'bg-slate-900/60 border-slate-800 text-slate-300 hover:border-cyan-500/40'
+                  : 'bg-slate-900/80 border-slate-700/80 text-slate-300 hover:border-cyan-400/50'
               }`}
-              title={
-                securityStatus.locked
-                  ? 'Security Lock ARMED (sensitive terminal, email, & file modifications require PIN) — click to unlock'
-                  : 'Security Lock DISARMED — click to arm PIN lock'
-              }
+              title={securityStatus.locked ? 'PIN Lock Armed — Click to unlock' : 'Arm Security PIN Lock'}
             >
               {securityStatus.locked ? (
-                <Lock className="w-3.5 h-3.5 text-amber-400" />
+                <Lock className="w-3.5 h-3.5 text-amber-300" />
               ) : (
-                <Unlock className="w-3.5 h-3.5 text-slate-400" />
+                <Unlock className="w-3.5 h-3.5" />
               )}
-              <span className="font-semibold">
-                {securityStatus.locked ? 'PIN LOCKED' : 'UNLOCKED'}
-              </span>
             </button>
 
-            <select
-              value={atlasModel}
-              onChange={(e) => handleAtlasModelChange(e.target.value as AtlasModelId)}
-              aria-label="Atlas AI Model"
-              title="Select Atlas reasoning model"
-              className="bg-slate-900/80 border border-cyan-500/30 hover:border-cyan-400/60 text-cyan-200 rounded-lg px-2 py-1.5 font-mono text-[11px] font-semibold focus:outline-none cursor-pointer"
-            >
-              <option value="gemini-4-hydrogen">MODEL: 4-Hydrogen</option>
-              <option value="gemini-3.1-flash-lite">MODEL: 3.1 Flash-Lite</option>
-            </select>
-
             <button
-              onClick={checkLocalAgentBridge}
-              className={`flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer transition-colors ${
-                bridgeStatus.connected
-                  ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-300'
-                  : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:border-cyan-500/40'
+              onClick={() => setIsDrawerOpen((v) => !v)}
+              className={`relative p-1.5 rounded-lg border transition-colors cursor-pointer ${
+                isDrawerOpen
+                  ? 'bg-cyan-500/20 border-cyan-400/60 text-cyan-200'
+                  : 'bg-slate-900/80 border-slate-700/80 text-slate-300 hover:border-cyan-400/50'
               }`}
-              title={`Local Windows Agent Bridge (${bridgeStatus.url}) — click to re-ping`}
+              title={isDrawerOpen ? 'Collapse Drawer' : 'Expand Logs, Controls & Skills'}
             >
-              <PlugZap className={`w-3.5 h-3.5 ${bridgeStatus.connected ? 'text-emerald-400' : 'text-slate-400'}`} />
-              <span className="font-semibold">
-                {bridgeStatus.connected ? 'LINKED (8765)' : 'CLOUD QUEUE'}
-              </span>
-            </button>
-
-            <div className="flex items-center space-x-1.5 bg-slate-900/60 px-2.5 py-1.5 rounded-lg border border-slate-800">
-              <Clock className="w-3.5 h-3.5 text-slate-400" />
-              <span className="text-slate-200">{currentTime || '00:00:00'}</span>
-            </div>
-          </div>
-
-          <div className="flex items-center space-x-2">
-            {/* Compact Security Lock Button for smaller viewports */}
-            <button
-              onClick={handleToggleSecurityLock}
-              className={`xl:hidden p-2 rounded-lg border transition-colors cursor-pointer ${
-                securityStatus.locked
-                  ? 'bg-amber-950/60 border-amber-400/50 text-amber-300'
-                  : 'bg-slate-900 border-cyan-500/30 text-slate-300'
-              }`}
-              title={securityStatus.locked ? 'Security Lock Armed' : 'Arm Security PIN Lock'}
-            >
-              {securityStatus.locked ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
-            </button>
-            {/* Compact / Ambient Orb Toggle */}
-            <button
-              onClick={() => setIsAmbientMode(!isAmbientMode)}
-              className={`px-2.5 py-1.5 rounded-lg border font-mono text-xs flex items-center space-x-1.5 transition-colors cursor-pointer ${
-                isAmbientMode
-                  ? 'bg-cyan-500/20 border-cyan-400/60 text-cyan-200 glow-cyan-sm'
-                  : 'bg-slate-900 hover:bg-slate-800 text-cyan-300 border-cyan-500/30'
-              }`}
-              title="Toggle Compact Ambient Orb HUD Mode"
-            >
-              {isAmbientMode ? <Maximize2 className="w-3.5 h-3.5" /> : <Minimize2 className="w-3.5 h-3.5" />}
-              <span className="hidden md:inline">{isAmbientMode ? 'Full HUD' : 'Ambient Orb'}</span>
-            </button>
-
-            <button
-              onClick={() => {
-                const next = !isAudioMuted;
-                setIsAudioMuted(next);
-                if (next) handleBargeIn();
-              }}
-              className={`p-2 rounded-lg border transition-all cursor-pointer ${
-                isAudioMuted
-                  ? 'bg-red-950/40 border-red-500/30 text-red-400'
-                  : 'bg-slate-900 border-cyan-500/30 text-cyan-300 hover:border-cyan-400'
-              }`}
-              title={isAudioMuted ? 'Neural Audio Muted' : 'Neural Audio Active'}
-            >
-              {isAudioMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-            </button>
-
-            <button
-              onClick={toggleScreenShare}
-              className={`px-2.5 py-1.5 rounded-lg border font-mono text-xs flex items-center space-x-1.5 transition-colors cursor-pointer ${
-                isScreenSharing
-                  ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
-                  : 'bg-slate-900 hover:bg-slate-800 text-cyan-300 border-cyan-500/30'
-              }`}
-              title="Toggle Live Screen Vision Stream"
-            >
-              {isScreenSharing ? <Eye className="w-3.5 h-3.5" /> : <Monitor className="w-3.5 h-3.5" />}
-              <span className="hidden md:inline">{isScreenSharing ? 'Vision Live' : 'Vision'}</span>
-            </button>
-
-            <button
-              onClick={() => setIsMemoryOpen(true)}
-              className="px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-cyan-300 border border-cyan-500/30 rounded-lg font-mono text-xs flex items-center space-x-1.5 transition-colors cursor-pointer"
-              title="Inspect Persistent Long-Term Memory"
-            >
-              <Brain className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Memory</span>
-            </button>
-
-            <button
-              onClick={() => setIsTerminalOpen(true)}
-              className="px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-cyan-300 border border-cyan-500/30 rounded-lg font-mono text-xs flex items-center space-x-1.5 transition-colors cursor-pointer"
-            >
-              <Terminal className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Shell</span>
-            </button>
-
-            <button
-              onClick={() => setIsCodebaseOpen(true)}
-              className="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-mono text-xs font-semibold rounded-lg flex items-center space-x-1.5 transition-colors cursor-pointer glow-cyan-sm"
-            >
-              <Layers className="w-3.5 h-3.5" />
-              <span>Python Codebase</span>
+              {isDrawerOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              {pendingAttentionCount > 0 && (
+                <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-amber-400 text-slate-950 font-mono text-[9px] font-bold flex items-center justify-center">
+                  {pendingAttentionCount}
+                </span>
+              )}
             </button>
           </div>
         </div>
-      </header>
 
-      {/* Ambient Compact HUD Mode OR Full Workstation Dashboard */}
-      {isAmbientMode ? (
-        <AmbientHud
-          status={status}
-          commanderTitle={commanderTitle}
-          voice={voice}
-          subAgents={subAgents}
-          anticipatedIntent={anticipatedIntent}
-          onProceedIntent={handleProceedIntent}
-          onDismissIntent={dismissPredictiveIntent}
-          inputDirective={inputDirective}
-          onInputChange={setInputDirective}
-          onSendDirective={handleSendDirective}
-          latestReply={latestAssistantReply}
-          bridgeConnected={bridgeStatus.connected}
-          onExpandFull={() => setIsAmbientMode(false)}
-        />
-      ) : (
-        <main className="max-w-7xl mx-auto w-full p-4 md:p-6 flex-1 flex flex-col gap-5">
-          {/* Anticipated Action Pill (Predictive Intent & Briefing Engine) */}
-          {anticipatedIntent && (
-            <div className="rounded-xl px-4 py-2.5 border border-cyan-400/40 bg-cyan-950/35 backdrop-blur-md flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 glow-cyan-sm">
-              <div className="flex items-center space-x-3 min-w-0">
-                <div className="px-2 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/40 font-mono text-[10px] font-bold uppercase tracking-wider text-cyan-300 flex items-center space-x-1 shrink-0">
-                  <Sparkles className="w-3 h-3" />
-                  <span>Anticipated Action</span>
-                </div>
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold text-slate-100 truncate">
-                    {anticipatedIntent.headline}{' '}
-                    <span className="font-mono text-[10px] text-cyan-300 ml-1">
-                      ({Math.round(anticipatedIntent.confidence * 100)}% · {anticipatedIntent.timeContext})
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-300 truncate">{anticipatedIntent.rationale}</p>
+        {/* Core Compact Floating Orb & Voice Bar */}
+        <div className="p-3.5 space-y-3">
+          {pipNotice && (
+            <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-amber-950/50 border border-amber-500/35 text-[10px] font-mono text-amber-200">
+              <span className="truncate">{pipNotice}</span>
+              <button onClick={() => setPipNotice('')} className="text-amber-300 hover:text-white cursor-pointer shrink-0">
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+
+          {/* Orb + Waveform + Honorific + Speaker */}
+          <div className="flex items-center gap-3">
+            <div className="relative w-16 h-16 flex items-center justify-center shrink-0">
+              <div
+                className={`absolute inset-0 rounded-full border border-dashed border-cyan-400/40 ${
+                  status === 'COMPUTING' ? 'animate-spin border-amber-400/70' : 'animate-[spin_18s_linear_infinite]'
+                }`}
+              />
+              <div
+                className="absolute inset-1 rounded-full border border-cyan-400/30 transition-transform duration-150"
+                style={{
+                  transform: voice.isMicActive ? `scale(${1 + voice.audioLevel * 0.0025})` : undefined,
+                }}
+              />
+              <button
+                onClick={voice.toggleMic}
+                aria-label={voice.isMicActive ? 'Mute microphone' : 'Activate voice'}
+                className={`relative z-10 w-12 h-12 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+                  voice.isMicActive
+                    ? voice.isAwakeWindow
+                      ? 'bg-emerald-500/25 border-2 border-emerald-400 text-emerald-200 glow-cyan-sm'
+                      : 'bg-cyan-500/20 border-2 border-cyan-400 text-cyan-200 glow-cyan-sm'
+                    : 'bg-slate-900 border border-slate-700 text-slate-400 hover:border-cyan-400/60'
+                }`}
+                title={voice.isMicActive ? 'Mic active — tap to mute or say "shut up"' : 'Tap to activate mic'}
+              >
+                {voice.isMicActive ? (
+                  <Mic className="w-5 h-5 text-cyan-300" />
+                ) : (
+                  <MicOff className="w-5 h-5 text-slate-400" />
+                )}
+              </button>
+            </div>
+
+            <div className="flex-1 min-w-0 space-y-1.5">
+              <div className="flex items-center justify-between gap-1">
+                <span
+                  className={`font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded border whitespace-nowrap ${
+                    status === 'SPEAKING'
+                      ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
+                      : status === 'COMPUTING'
+                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                      : voice.isMicActive
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                      : 'bg-slate-900 text-slate-400 border-slate-700'
+                  }`}
+                >
+                  {status !== 'IDLE'
+                    ? status
+                    : voice.isMicActive
+                    ? voice.isAwakeWindow
+                      ? 'AWAKE'
+                      : 'WAKE: ATLAS'
+                    : 'MUTED'}
+                </span>
+
+                <div className="flex items-center space-x-1 shrink-0">
+                  <button
+                    onClick={() => handleCommanderTitleChange(commanderTitle === 'Sir' ? 'Madam' : 'Sir')}
+                    className="px-1.5 py-0.5 rounded bg-slate-900/90 border border-slate-700 hover:border-cyan-400/50 font-mono text-[10px] text-cyan-300 cursor-pointer tabular-nums"
+                    title={`Pitch F0: ${voicePitchHz} Hz — click to toggle Sir/Madam`}
+                  >
+                    {commanderTitle} · {voicePitchHz}Hz
+                  </button>
+                  <button
+                    onClick={() => {
+                      const next = !isAudioMuted;
+                      setIsAudioMuted(next);
+                      if (next) handleBargeIn();
+                    }}
+                    className={`p-1 rounded border cursor-pointer ${
+                      isAudioMuted
+                        ? 'bg-red-950/40 border-red-500/30 text-red-400'
+                        : 'bg-slate-900 border-slate-700 text-cyan-300 hover:border-cyan-400/50'
+                    }`}
+                    title={isAudioMuted ? 'Unmute Voice Output' : 'Mute Voice Output'}
+                  >
+                    {isAudioMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                  </button>
                 </div>
               </div>
-              <div className="flex items-center space-x-2 shrink-0">
+
+              {/* 12-Bar Live Voice Waveform */}
+              <div className="flex items-end gap-1 h-5 px-0.5">
+                {voice.waveformBars.map((val, idx) => (
+                  <div
+                    key={idx}
+                    className={`flex-1 rounded-full transition-all duration-75 ${
+                      status === 'COMPUTING'
+                        ? 'bg-amber-400/80'
+                        : voice.isMicActive || status === 'SPEAKING'
+                        ? 'bg-cyan-400'
+                        : 'bg-cyan-500/25'
+                    }`}
+                    style={{ height: `${Math.max(16, val)}%` }}
+                  />
+                ))}
+              </div>
+
+              {/* Mini Hardware / Telemetry Glance */}
+              <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 tabular-nums">
+                <span>
+                  CPU {systemSpecs?.cpu?.usage_percent ?? '--'}% · RAM {systemSpecs?.memory?.usage_percent ?? '--'}%
+                </span>
+                <span>{weatherData ? `${weatherData.temp}°C ${weatherData.city}` : osCapabilities.shellName}</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Latest Reply / Interim Transcript Ticker */}
+          <div className="rounded-2xl bg-slate-900/60 border border-slate-800/90 px-3 py-2">
+            <p className="text-xs text-slate-200 leading-relaxed line-clamp-2">
+              {voice.interimTranscript ? (
+                <span className="italic text-cyan-200">&quot;{voice.interimTranscript}&quot;</span>
+              ) : (
+                latestAssistantReply
+              )}
+            </p>
+          </div>
+
+          {/* Anticipated Action Compact Pill */}
+          {anticipatedIntent && (
+            <div className="flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 bg-cyan-950/40 border border-cyan-400/35 text-[11px]">
+              <div className="flex items-center space-x-1.5 min-w-0">
+                <Sparkles className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                <span className="text-slate-100 truncate font-medium">{anticipatedIntent.headline}</span>
+              </div>
+              <div className="flex items-center space-x-1 shrink-0">
                 <button
                   onClick={() => handleProceedIntent(anticipatedIntent)}
-                  className="px-3 py-1 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-mono text-xs font-bold rounded-lg flex items-center space-x-1 cursor-pointer transition-colors"
-                  title='Approve predicted workflow (or say "Proceed")'
+                  className="px-2 py-0.5 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-mono text-[10px] font-bold rounded-md flex items-center space-x-0.5 cursor-pointer"
                 >
                   <span>Proceed</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
+                  <ArrowRight className="w-3 h-3" />
                 </button>
                 <button
                   onClick={() => dismissPredictiveIntent(anticipatedIntent.id)}
-                  className="p-1 text-slate-400 hover:text-slate-200 rounded cursor-pointer"
-                  title="Dismiss anticipated action"
+                  className="p-0.5 text-slate-400 hover:text-slate-200 cursor-pointer"
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-3 h-3" />
                 </button>
               </div>
             </div>
           )}
 
-          {/* Security PIN Authorization Gate Banners */}
+          {/* Security PIN Gate Cards (Always surfaced cleanly without digging) */}
           {pendingPinActions.map((pinAct) => (
             <div
               key={pinAct.id}
-              className="rounded-xl px-4 py-3 border border-amber-400/60 bg-amber-950/60 text-amber-100 backdrop-blur-md flex flex-col sm:flex-row sm:items-center justify-between gap-3 glow-amber"
+              className="rounded-xl p-2.5 border border-amber-400/60 bg-amber-950/55 text-amber-100 space-y-2"
             >
-              <div className="flex items-start space-x-3">
-                <KeyRound className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
-                <div className="space-y-0.5">
-                  <div className="font-mono text-xs font-bold uppercase tracking-wider text-amber-300">
-                    Security PIN Required ({pinAct.category}) · Say &quot;PIN &lt;code&gt;&quot; or Enter Below
+              <div className="flex items-start space-x-2">
+                <KeyRound className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <div className="font-mono text-[10px] font-bold uppercase text-amber-300">
+                    PIN Required ({pinAct.category})
                   </div>
-                  <div className="text-xs font-mono text-white">{pinAct.summary}</div>
+                  <p className="text-[11px] font-mono text-white truncate">{pinAct.summary}</p>
                 </div>
               </div>
               <form
@@ -1555,7 +1552,7 @@ export default function App() {
                   e.preventDefault();
                   handleAuthorizePendingPin(pinAct.id);
                 }}
-                className="flex items-center space-x-2 shrink-0"
+                className="flex items-center gap-1.5"
               >
                 <input
                   type="password"
@@ -1563,19 +1560,19 @@ export default function App() {
                   onChange={(e) =>
                     setInlinePinInputs((prev) => ({ ...prev, [pinAct.id]: e.target.value }))
                   }
-                  placeholder="Enter PIN..."
-                  className="w-32 bg-slate-950/90 border border-amber-400/40 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-300"
+                  placeholder="PIN..."
+                  className="flex-1 bg-slate-950/90 border border-amber-400/40 rounded-lg px-2 py-1 text-xs font-mono text-slate-100 focus:outline-none focus:border-amber-300"
                 />
                 <button
                   type="submit"
-                  className="px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-mono text-xs font-bold rounded-lg cursor-pointer"
+                  className="px-2.5 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 font-mono text-[10px] font-bold rounded-lg cursor-pointer"
                 >
                   Authorize
                 </button>
                 <button
                   type="button"
                   onClick={() => handleCancelPendingPin(pinAct.id)}
-                  className="px-2.5 py-1.5 bg-slate-900 hover:bg-red-950/60 text-red-300 border border-red-500/30 font-mono text-xs rounded-lg cursor-pointer"
+                  className="px-2 py-1 bg-slate-900 text-red-300 border border-red-500/30 font-mono text-[10px] rounded-lg cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -1583,36 +1580,34 @@ export default function App() {
             </div>
           ))}
 
-          {/* Email Confirmation Safety Gate Banner */}
+          {/* Email Confirmation Gate Cards (Always surfaced when pending) */}
           {pendingDrafts.map((draft) => (
             <div
               key={draft.id}
-              className="rounded-xl px-4 py-3 border border-amber-400/60 bg-amber-950/60 text-amber-100 backdrop-blur-md flex flex-col sm:flex-row sm:items-center justify-between gap-3 glow-amber"
+              className="rounded-xl p-2.5 border border-amber-400/60 bg-amber-950/55 text-amber-100 space-y-2"
             >
-              <div className="flex items-start space-x-3">
-                <Mail className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
-                <div className="space-y-0.5">
-                  <div className="font-mono text-xs font-bold uppercase tracking-wider text-amber-300">
-                    Email Authorization Gate · Say &quot;Confirm send&quot; or Click Authorize
+              <div className="flex items-start space-x-2">
+                <Mail className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <div className="font-mono text-[10px] font-bold uppercase text-amber-300">
+                    Email Safety Gate
                   </div>
-                  <div className="text-xs font-mono">
-                    To: <span className="text-white font-semibold">{draft.to}</span> · Subject:{' '}
-                    <span className="text-white font-semibold">{draft.subject}</span>
-                  </div>
-                  <p className="text-xs text-amber-100/80 line-clamp-2">{draft.body}</p>
+                  <p className="text-[11px] font-mono text-white truncate">
+                    To: {draft.to} · {draft.subject}
+                  </p>
                 </div>
               </div>
-              <div className="flex items-center space-x-2 shrink-0">
+              <div className="flex items-center gap-1.5">
                 <button
                   onClick={() => handleAuthorizeEmail(draft)}
-                  className="px-3 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-mono text-xs font-bold rounded-lg flex items-center space-x-1 cursor-pointer"
+                  className="flex-1 py-1 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-mono text-[10px] font-bold rounded-lg flex items-center justify-center space-x-1 cursor-pointer"
                 >
-                  <CheckCircle className="w-3.5 h-3.5" />
+                  <CheckCircle className="w-3 h-3" />
                   <span>Authorize &amp; Send</span>
                 </button>
                 <button
                   onClick={() => handleCancelEmail(draft.id)}
-                  className="px-3 py-1.5 bg-slate-900 hover:bg-red-950/60 text-red-300 border border-red-500/30 font-mono text-xs rounded-lg cursor-pointer"
+                  className="px-2.5 py-1 bg-slate-900 text-red-300 border border-red-500/30 font-mono text-[10px] rounded-lg cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -1620,228 +1615,500 @@ export default function App() {
             </div>
           ))}
 
-          {/* Proactive Alert HUD Banner */}
+          {/* Proactive Alert Banner */}
           {activeAlert && (
-            <div
-              className={`rounded-xl px-4 py-3 border backdrop-blur-md flex items-center justify-between gap-3 ${
-                activeAlert.severity === 'critical'
-                  ? 'bg-red-950/60 border-red-500/50 text-red-100 glow-red'
-                  : 'bg-amber-950/60 border-amber-500/50 text-amber-100 glow-amber'
-              }`}
-            >
-              <div className="flex items-center space-x-3">
-                <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 animate-pulse" />
-                <div>
-                  <div className="font-mono text-xs font-bold uppercase tracking-wider">
-                    {activeAlert.title} · {activeAlert.timestamp}
-                  </div>
-                  <p className="text-xs opacity-90">{activeAlert.message}</p>
-                </div>
+            <div className="rounded-xl px-2.5 py-2 border border-amber-500/45 bg-amber-950/55 text-amber-100 flex items-center justify-between gap-2 text-[11px]">
+              <div className="flex items-center space-x-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                <span className="truncate">{activeAlert.message}</span>
               </div>
               <button
                 onClick={() => setActiveAlert(null)}
-                className="p-1 hover:bg-white/10 rounded cursor-pointer shrink-0"
-                title="Dismiss alert"
+                className="p-0.5 hover:bg-white/10 rounded cursor-pointer shrink-0"
               >
-                <X className="w-4 h-4" />
+                <X className="w-3.5 h-3.5" />
               </button>
             </div>
           )}
 
-          {/* Top Operational Telemetry Strip */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-            <ArcCore
-              status={status}
-              commanderTitle={commanderTitle}
-              onCommanderTitleChange={handleCommanderTitleChange}
-              onBargeIn={handleBargeIn}
-              voicePitchHz={voicePitchHz}
-              voice={voice}
+          {/* Inline Directive Bar */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleSendDirective();
+            }}
+            className="flex items-center gap-1.5"
+          >
+            <input
+              type="text"
+              value={inputDirective}
+              onChange={(e) => setInputDirective(e.target.value)}
+              placeholder='Ask Atlas or say "Atlas..."'
+              className="flex-1 bg-slate-900/90 border border-cyan-500/30 rounded-xl px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
             />
+            <button
+              type="submit"
+              disabled={!inputDirective.trim() || status === 'COMPUTING'}
+              className="p-2 bg-cyan-500 hover:bg-cyan-400 disabled:opacity-45 text-slate-950 rounded-xl cursor-pointer transition-colors"
+              title="Send directive"
+            >
+              <Send className="w-4 h-4" />
+            </button>
+          </form>
+        </div>
 
-            <TelemetryPanel
-              specs={systemSpecs}
-              isLoading={isLoadingSpecs}
-              onRefresh={() => fetchTelemetry(false)}
-              thresholds={thresholds}
-              onUpdateThresholds={handleUpdateThresholds}
-              onTestAlert={handleTestAlert}
-            />
-
-            <WeatherWidget
-              weather={weatherData}
-              isLoading={isLoadingWeather}
-              onRefresh={() => fetchWeather(deviceCoords)}
-            />
-          </div>
-
-          {/* Tactical Directive Console & Message Feed */}
-          <div className="flex-1 bg-slate-900/40 border border-cyan-500/20 rounded-2xl p-4 md:p-6 backdrop-blur-md flex flex-col justify-between min-h-[460px]">
-            <div className="border-b border-cyan-500/10 pb-3 mb-4 flex flex-col gap-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center space-x-2">
-                  <Command className="w-4 h-4 text-cyan-400" />
-                  <h2 className="font-mono text-xs uppercase tracking-wider text-cyan-300 font-semibold">
-                    Autonomous Directives &amp; Multi-Step Subsystems Log
-                  </h2>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
-                  <button
-                    onClick={() => {
-                      const frame = isScreenSharing ? captureFrameFromVideo() : latestSnapshotPreview;
-                      if (frame) {
-                        analyzeScreenFrame(frame, false);
-                      } else {
-                        toggleScreenShare();
-                      }
-                    }}
-                    disabled={isAnalyzingVision}
-                    className="px-2.5 py-1 bg-cyan-950/60 hover:bg-cyan-900/70 text-cyan-200 border border-cyan-500/40 rounded-lg flex items-center space-x-1 cursor-pointer disabled:opacity-50"
-                  >
-                    <Eye className="w-3.5 h-3.5" />
-                    <span>{isAnalyzingVision ? 'Analyzing...' : 'Analyze Screen'}</span>
-                  </button>
-
-                  {isScreenSharing && (
+        {/* Smooth Collapsible Drawer (Logs, Dynamic OS Controls, Skills, Settings) */}
+        <AnimatePresence initial={false}>
+          {isDrawerOpen && (
+            <motion.div
+              key="atlas-drawer"
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: 'auto', opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={{ duration: 0.22, ease: 'easeOut' }}
+              className="overflow-hidden border-t border-cyan-500/20 bg-slate-950/90"
+            >
+              {/* Drawer Navigation Tabs */}
+              <div className="px-3 pt-2.5 pb-2 flex items-center gap-1 border-b border-slate-800/80">
+                {(
+                  [
+                    { id: 'feed', label: 'Feed', icon: MessageSquare },
+                    { id: 'controls', label: 'Controls', icon: Sliders },
+                    { id: 'skills', label: 'Skills', icon: Wrench },
+                    { id: 'settings', label: 'Settings', icon: Settings },
+                  ] as const
+                ).map((tab) => {
+                  const Icon = tab.icon;
+                  const active = activeTab === tab.id;
+                  return (
                     <button
-                      onClick={() => setAutoVisionWatch(!autoVisionWatch)}
-                      className={`px-2.5 py-1 rounded-lg border flex items-center space-x-1 cursor-pointer ${
-                        autoVisionWatch
-                          ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
-                          : 'bg-slate-950/70 border-slate-700 text-slate-400 hover:text-cyan-200'
+                      key={tab.id}
+                      onClick={() => setActiveTab(tab.id)}
+                      className={`flex-1 py-1.5 px-2 rounded-lg font-mono text-[10px] font-semibold flex items-center justify-center space-x-1 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                        active
+                          ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/40'
+                          : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
                       }`}
                     >
-                      {autoVisionWatch ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                      <span>Auto-Watch</span>
+                      <Icon className="w-3 h-3" />
+                      <span>{tab.label}</span>
                     </button>
-                  )}
-
-                  <button
-                    onClick={() => fileInputRef.current?.click()}
-                    className="px-2.5 py-1 bg-slate-950/70 hover:bg-slate-800 text-slate-300 border border-slate-700 rounded-lg flex items-center space-x-1 cursor-pointer"
-                  >
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>Upload Frame</span>
-                  </button>
-                </div>
+                  );
+                })}
               </div>
 
-              {(visionStatusNote || latestSnapshotPreview) && (
-                <div className="flex items-center justify-between bg-slate-950/60 border border-cyan-500/20 rounded-lg px-3 py-1.5 text-[11px] font-mono">
-                  <span className="text-cyan-300 truncate">
-                    {visionStatusNote || 'Screen frame buffered for multimodal inspection.'}
-                  </span>
-                  {latestSnapshotPreview && (
-                    <button
-                      onClick={() => setLatestSnapshotPreview(null)}
-                      className="text-slate-400 hover:text-red-400 ml-2 cursor-pointer shrink-0"
+              {/* Drawer Content Viewport */}
+              <div className="p-3 max-h-[380px] overflow-y-auto space-y-3">
+                {activeTab === 'feed' && (
+                  <div className="space-y-2.5">
+                    {/* Quick Protocols & Vision Row */}
+                    <div className="flex flex-wrap gap-1.5 font-mono text-[10px]">
+                      <button
+                        onClick={() => handleSendDirective('Activate Morning Briefing')}
+                        className="px-2 py-1 rounded-lg bg-cyan-950/50 hover:bg-cyan-900/60 border border-cyan-500/35 text-cyan-200 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        Briefing
+                      </button>
+                      <button
+                        onClick={() => handleSendDirective('Activate Work Protocol')}
+                        className="px-2 py-1 rounded-lg bg-purple-950/50 hover:bg-purple-900/60 border border-purple-500/35 text-purple-200 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        Work Protocol
+                      </button>
+                      <button
+                        onClick={() => {
+                          const frame = isScreenSharing ? captureFrameFromVideo() : latestSnapshotPreview;
+                          if (frame) analyzeScreenFrame(frame, false);
+                          else toggleScreenShare();
+                        }}
+                        disabled={isAnalyzingVision}
+                        className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-cyan-300 flex items-center space-x-1 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        {isScreenSharing ? <Eye className="w-3 h-3" /> : <Monitor className="w-3 h-3" />}
+                        <span>{isAnalyzingVision ? 'Scanning...' : isScreenSharing ? 'Analyze' : 'Vision'}</span>
+                      </button>
+                      <button
+                        onClick={() => fileInputRef.current?.click()}
+                        className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 flex items-center space-x-1 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <Upload className="w-3 h-3" />
+                        <span>Frame</span>
+                      </button>
+                      {isScreenSharing && (
+                        <button
+                          onClick={() => setAutoVisionWatch((v) => !v)}
+                          className={`px-2 py-1 rounded-lg border flex items-center space-x-1 cursor-pointer whitespace-nowrap shrink-0 ${
+                            autoVisionWatch
+                              ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                              : 'bg-slate-900 border-slate-700 text-slate-400'
+                          }`}
+                        >
+                          {autoVisionWatch ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                          <span>Auto</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {visionStatusNote && (
+                      <div className="flex items-center justify-between text-[10px] font-mono text-cyan-300 bg-slate-900/70 px-2.5 py-1 rounded-lg border border-cyan-500/20">
+                        <span className="truncate">{visionStatusNote}</span>
+                        {latestSnapshotPreview && (
+                          <button
+                            onClick={() => setLatestSnapshotPreview(null)}
+                            className="text-slate-400 hover:text-red-400 ml-2 cursor-pointer"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    <DirectivesFeed
+                      messages={messages}
+                      onPlaySpeech={playSpeech}
+                      playingAudioId={playingAudioId}
+                    />
+                  </div>
+                )}
+
+                {activeTab === 'controls' && (
+                  <div className="space-y-3 text-xs">
+                    {/* Capability Banner */}
+                    <div className="flex items-center justify-between bg-slate-900/75 border border-slate-800 rounded-xl px-3 py-2 font-mono text-[10px]">
+                      <span className="text-slate-300 flex items-center space-x-1.5">
+                        <Laptop className="w-3.5 h-3.5 text-cyan-400" />
+                        <span>{osCapabilities.osLabel}</span>
+                      </span>
+                      <button
+                        onClick={refreshBridge}
+                        className="text-cyan-300 hover:text-cyan-200 cursor-pointer"
+                      >
+                        {bridgeStatus.wsConnected ? 'WS Linked' : 'Sync'}
+                      </button>
+                    </div>
+
+                    {/* Telemetry Snapshot */}
+                    <div className="grid grid-cols-2 gap-2 font-mono text-[11px] tabular-nums">
+                      <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-2.5">
+                        <div className="flex items-center justify-between text-slate-400 text-[10px]">
+                          <span className="flex items-center space-x-1">
+                            <Cpu className="w-3 h-3 text-cyan-400" />
+                            <span>CPU</span>
+                          </span>
+                          <span className="text-cyan-300 font-bold">
+                            {systemSpecs?.cpu?.usage_percent ?? '--'}%
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-slate-400 mt-1 truncate">
+                          RAM {systemSpecs?.memory?.used_gb ?? '--'}/{systemSpecs?.memory?.total_gb ?? '--'} GB
+                        </div>
+                      </div>
+
+                      <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-2.5">
+                        <div className="flex items-center justify-between text-slate-400 text-[10px]">
+                          <span className="flex items-center space-x-1">
+                            <HardDrive className="w-3 h-3 text-emerald-400" />
+                            <span>DISK</span>
+                          </span>
+                          <span className="text-emerald-300 font-bold">
+                            {systemSpecs?.disk?.usage_percent ?? '--'}%
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-slate-400 mt-1 truncate">
+                          {systemSpecs?.disk?.free_gb ?? '--'} GB Free
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Dynamic Hardware Sliders (Hidden on Chromebook / Web-Only) */}
+                    {hw.volume && (
+                      <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-2.5 space-y-1.5 font-mono text-[11px]">
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-300 flex items-center space-x-1.5">
+                            <Volume2 className="w-3.5 h-3.5 text-cyan-400" />
+                            <span>System Volume</span>
+                          </span>
+                          <span className="text-cyan-300 tabular-nums">{volumeLevel}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={volumeLevel}
+                          onChange={(e) => setVolumeLevel(Number(e.target.value))}
+                          onMouseUp={() => void runOsAction('set_volume', { value: volumeLevel })}
+                          onTouchEnd={() => void runOsAction('set_volume', { value: volumeLevel })}
+                          className="w-full accent-cyan-400 cursor-pointer"
+                        />
+                      </div>
+                    )}
+
+                    {hw.brightness && (
+                      <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-2.5 space-y-1.5 font-mono text-[11px]">
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-300 flex items-center space-x-1.5">
+                            <Sun className="w-3.5 h-3.5 text-amber-400" />
+                            <span>Display Brightness</span>
+                          </span>
+                          <span className="text-amber-300 tabular-nums">{brightnessLevel}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={5}
+                          max={100}
+                          value={brightnessLevel}
+                          onChange={(e) => setBrightnessLevel(Number(e.target.value))}
+                          onMouseUp={() => void runOsAction('set_brightness', { value: brightnessLevel })}
+                          onTouchEnd={() => void runOsAction('set_brightness', { value: brightnessLevel })}
+                          className="w-full accent-amber-400 cursor-pointer"
+                        />
+                      </div>
+                    )}
+
+                    {!hw.volume && !hw.brightness && (
+                      <div className="rounded-xl bg-slate-900/50 border border-slate-800 px-3 py-2 text-[11px] font-mono text-slate-400">
+                        Hardware volume and brightness sliders are hidden in {osCapabilities.osLabel} mode; cloud workflows, Downloads sorting, and browser actions remain active.
+                      </div>
+                    )}
+
+                    {/* File Organization & Undo (Cross-Platform including Chromebook) */}
+                    {hw.fileOrganization && (
+                      <div className="flex items-center gap-2 font-mono text-[11px]">
+                        <button
+                          onClick={() => void runOsAction('organize_downloads')}
+                          className="flex-1 py-2 px-2.5 rounded-xl bg-cyan-950/50 hover:bg-cyan-900/60 border border-cyan-500/35 text-cyan-200 flex items-center justify-center space-x-1.5 cursor-pointer"
+                        >
+                          <FolderKanban className="w-3.5 h-3.5" />
+                          <span>Organize Downloads</span>
+                        </button>
+                        <button
+                          onClick={() => void executeViaBridge('undo_last_action', {})}
+                          className="py-2 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 flex items-center space-x-1 cursor-pointer"
+                          title="Undo last reversible file action"
+                        >
+                          <Undo2 className="w-3.5 h-3.5" />
+                          <span>Undo</span>
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Power Controls (Windows / macOS only) */}
+                    {hw.powerControl && (
+                      <div className="flex items-center gap-2 font-mono text-[11px]">
+                        <button
+                          onClick={() => void runOsAction('lock_pc')}
+                          className="flex-1 py-1.5 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-amber-200 flex items-center justify-center space-x-1 cursor-pointer"
+                        >
+                          <Lock className="w-3 h-3" />
+                          <span>Lock Screen</span>
+                        </button>
+                        <button
+                          onClick={() => void runOsAction('sleep_pc')}
+                          className="flex-1 py-1.5 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 flex items-center justify-center space-x-1 cursor-pointer"
+                        >
+                          <Power className="w-3 h-3" />
+                          <span>Sleep</span>
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Window Management (Windows / macOS / Linux WM) */}
+                    {hw.windowManagement && openWindows.length > 0 && (
+                      <div className="space-y-1.5">
+                        <span className="font-mono text-[10px] uppercase text-slate-400 flex items-center space-x-1">
+                          <AppWindow className="w-3 h-3 text-cyan-400" />
+                          <span>Active Windows</span>
+                        </span>
+                        <div className="flex flex-wrap gap-1">
+                          {openWindows.slice(0, 6).map((winTitle, idx) => (
+                            <button
+                              key={`${winTitle}-${idx}`}
+                              onClick={() => void executeViaBridge('focus_window', { window_title: winTitle })}
+                              className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[10px] font-mono text-slate-300 truncate max-w-[145px] cursor-pointer"
+                              title={`Focus ${winTitle}`}
+                            >
+                              {winTitle}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {controlFeedback && (
+                      <p className="text-[10px] font-mono text-cyan-300 bg-slate-900/80 px-2.5 py-1.5 rounded-lg border border-cyan-500/20">
+                        {controlFeedback}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {activeTab === 'skills' && (
+                  <div className="space-y-3">
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!newSkillPrompt.trim()) return;
+                        const goal = newSkillPrompt.trim();
+                        setNewSkillPrompt('');
+                        handleSendDirective(`Synthesize a reusable custom skill to: ${goal}`);
+                      }}
+                      className="flex items-center gap-1.5"
                     >
-                      Clear Frame
-                    </button>
-                  )}
-                </div>
-              )}
+                      <input
+                        type="text"
+                        value={newSkillPrompt}
+                        onChange={(e) => setNewSkillPrompt(e.target.value)}
+                        placeholder="Describe a custom skill to synthesize..."
+                        className="flex-1 bg-slate-900 border border-cyan-500/30 rounded-xl px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!newSkillPrompt.trim()}
+                        className="px-2.5 py-1.5 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-45 text-slate-950 font-mono text-[10px] font-bold rounded-xl cursor-pointer"
+                      >
+                        Create
+                      </button>
+                    </form>
 
-              {/* Quick Protocol & Subsystem Triggers */}
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  onClick={() => handleSendDirective('Run predictive_engine for a proactive tactical briefing')}
-                  className="px-2.5 py-1 bg-cyan-950/50 hover:bg-cyan-900/60 text-cyan-200 border border-cyan-500/40 rounded-lg text-xs font-mono transition-colors cursor-pointer"
-                >
-                  Predictive Briefing
-                </button>
-                <button
-                  onClick={() => handleSendDirective('Activate Work Protocol')}
-                  className="px-2.5 py-1 bg-purple-950/50 hover:bg-purple-900/60 text-purple-200 border border-purple-500/40 rounded-lg text-xs font-mono transition-colors cursor-pointer"
-                >
-                  Work Protocol
-                </button>
-                <button
-                  onClick={() => handleSendDirective('Activate Standby Protocol')}
-                  className="px-2.5 py-1 bg-slate-950/70 hover:bg-cyan-950/60 text-slate-300 hover:text-cyan-200 border border-slate-800 hover:border-cyan-500/40 rounded-lg text-xs font-mono transition-colors cursor-pointer"
-                >
-                  Standby Protocol
-                </button>
-                <button
-                  onClick={() => handleSendDirective('Play lofi coding music on YouTube')}
-                  className="px-2.5 py-1 bg-slate-950/70 hover:bg-emerald-950/60 text-slate-300 hover:text-emerald-200 border border-slate-800 hover:border-emerald-500/40 rounded-lg text-xs font-mono transition-colors cursor-pointer"
-                >
-                  Play YouTube Music
-                </button>
-                <button
-                  onClick={() => handleSendDirective('Check my unread emails and summarize urgent messages')}
-                  className="px-2.5 py-1 bg-slate-950/70 hover:bg-amber-950/60 text-slate-300 hover:text-amber-200 border border-slate-800 hover:border-amber-500/40 rounded-lg text-xs font-mono transition-colors cursor-pointer"
-                >
-                  Check Unread Emails
-                </button>
-                <button
-                  onClick={() =>
-                    handleSendDirective(
-                      'Synthesize a reusable custom Python skill named workspace_uptime_summary to summarize workstation uptime and memory health, then list registered custom skills.'
-                    )
-                  }
-                  className="px-2.5 py-1 bg-slate-950/70 hover:bg-emerald-950/60 text-slate-300 hover:text-emerald-200 border border-slate-800 hover:border-emerald-500/40 rounded-lg text-xs font-mono transition-colors cursor-pointer"
-                >
-                  Synthesize Skill
-                </button>
-                <button
-                  onClick={() => handleSendDirective('Undo last desktop action')}
-                  className="px-2.5 py-1 bg-slate-950/70 hover:bg-cyan-950/60 text-slate-300 hover:text-cyan-200 border border-slate-800 hover:border-cyan-500/40 rounded-lg text-xs font-mono transition-colors cursor-pointer flex items-center space-x-1"
-                  title="Revert last moved or Recycle-Bin trashed file or window state"
-                >
-                  <Undo2 className="w-3 h-3" />
-                  <span>Undo Last Action</span>
-                </button>
+                    <div className="space-y-1.5">
+                      {customSkills.length > 0 ? (
+                        customSkills.map((skill) => (
+                          <div
+                            key={skill.name}
+                            className="bg-slate-900/70 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-mono text-xs text-cyan-300 font-semibold truncate">
+                                {skill.name}
+                              </div>
+                              <p className="text-[11px] text-slate-400 truncate">{skill.description}</p>
+                            </div>
+                            <div className="flex items-center space-x-1 shrink-0">
+                              <button
+                                onClick={() =>
+                                  void executeViaBridge('skill_synthesizer', {
+                                    action: 'run_skill',
+                                    skill_name: skill.name,
+                                  })
+                                }
+                                className="p-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 cursor-pointer"
+                                title="Run skill"
+                              >
+                                <Play className="w-3 h-3" />
+                              </button>
+                              <button
+                                onClick={async () => {
+                                  await executeViaBridge('skill_synthesizer', {
+                                    action: 'delete_skill',
+                                    skill_name: skill.name,
+                                  });
+                                  fetchSkills();
+                                }}
+                                className="p-1.5 rounded-lg bg-slate-950 hover:bg-red-950/50 border border-slate-800 text-slate-400 hover:text-red-300 cursor-pointer"
+                                title="Delete skill"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+                        ))
+                      ) : (
+                        <p className="text-xs font-mono text-slate-400 text-center py-4">
+                          No synthesized skills registered yet.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {activeTab === 'settings' && (
+                  <div className="space-y-3 text-xs font-mono">
+                    <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between">
+                      <span className="text-slate-300">Reasoning Model</span>
+                      <select
+                        value={atlasModel}
+                        onChange={(e) => handleAtlasModelChange(e.target.value as AtlasModelId)}
+                        className="bg-slate-950 border border-cyan-500/30 text-cyan-200 rounded-lg px-2 py-1 text-[11px] focus:outline-none cursor-pointer"
+                      >
+                        <option value="gemini-4-hydrogen">4-Hydrogen</option>
+                        <option value="gemini-3.1-flash-lite">3.1 Flash-Lite</option>
+                      </select>
+                    </div>
+
+                    <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between">
+                      <span className="text-slate-300">Always-On Wake (&apos;Atlas&apos;)</span>
+                      <button
+                        onClick={voice.toggleAlwaysOnWakeWord}
+                        className={`px-2.5 py-1 rounded-lg border flex items-center space-x-1 cursor-pointer ${
+                          voice.alwaysOnWakeWord
+                            ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                            : 'bg-slate-950 border-slate-700 text-slate-400'
+                        }`}
+                      >
+                        <Radio className="w-3 h-3" />
+                        <span>{voice.alwaysOnWakeWord ? 'Armed' : 'Off'}</span>
+                      </button>
+                    </div>
+
+                    <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-2.5 space-y-2">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-slate-300">CPU Alert Threshold</span>
+                        <span className="text-cyan-300 tabular-nums">{thresholds.cpu}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={20}
+                        max={98}
+                        value={thresholds.cpu}
+                        onChange={(e) => handleUpdateThresholds({ ...thresholds, cpu: Number(e.target.value) })}
+                        className="w-full accent-cyan-400 cursor-pointer"
+                      />
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-slate-300">RAM Alert Threshold</span>
+                        <span className="text-blue-300 tabular-nums">{thresholds.memory}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={20}
+                        max={98}
+                        value={thresholds.memory}
+                        onChange={(e) => handleUpdateThresholds({ ...thresholds, memory: Number(e.target.value) })}
+                        className="w-full accent-blue-400 cursor-pointer"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        onClick={() => setIsMemoryOpen(true)}
+                        className="py-2 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-cyan-500/30 text-cyan-200 flex items-center justify-center space-x-1.5 cursor-pointer"
+                      >
+                        <Brain className="w-3.5 h-3.5" />
+                        <span>Memory</span>
+                      </button>
+                      <button
+                        onClick={() => setIsTerminalOpen(true)}
+                        className="py-2 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-cyan-500/30 text-cyan-200 flex items-center justify-center space-x-1.5 cursor-pointer"
+                      >
+                        <Terminal className="w-3.5 h-3.5" />
+                        <span>{osCapabilities.shellName}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
-            </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
 
-            <DirectivesFeed
-              messages={messages}
-              onPlaySpeech={playSpeech}
-              playingAudioId={playingAudioId}
-            />
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                handleSendDirective();
-              }}
-              className="mt-4 pt-3 border-t border-cyan-500/10 flex items-center space-x-2"
-            >
-              <div className="relative flex-1">
-                <input
-                  type="text"
-                  value={inputDirective}
-                  onChange={(e) => setInputDirective(e.target.value)}
-                  placeholder='Issue directive (e.g. "Activate Work Protocol", "Synthesize a custom skill...", or "Proceed")...'
-                  className="w-full bg-slate-950/80 border border-cyan-500/30 rounded-xl px-4 py-3 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400 focus:ring-1 focus:ring-cyan-400/50 font-sans transition-all"
-                />
-                <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-mono text-slate-400 hidden sm:inline">
-                  ENTER TO TRANSMIT
-                </span>
-              </div>
-
-              <button
-                type="submit"
-                disabled={!inputDirective.trim() || status === 'COMPUTING'}
-                className="p-3 bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-slate-950 font-semibold rounded-xl flex items-center justify-center transition-all cursor-pointer glow-cyan-sm"
-                title="Transmit directive"
-              >
-                <Send className="w-5 h-5" />
-              </button>
-            </form>
-          </div>
-        </main>
-      )}
-
+      {/* Modals for Shell & Long-Term Memory */}
       <TerminalDrawer
         isOpen={isTerminalOpen}
         onClose={() => setIsTerminalOpen(false)}
         onRunCommand={handleRunTerminalDirectly}
+        shellName={osCapabilities.shellName}
+        osLabel={osCapabilities.osLabel}
       />
-
-      <CodebaseModal isOpen={isCodebaseOpen} onClose={() => setIsCodebaseOpen(false)} />
 
       <MemoryModal
         isOpen={isMemoryOpen}
@@ -1853,39 +2120,32 @@ export default function App() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ note }),
           });
-          if (res.ok && res.data?.memory) {
-            setMemoryState(res.data.memory);
-          }
+          if (res.ok && res.data?.memory) setMemoryState(res.data.memory);
         }}
         onDeleteContext={async (id) => {
           const res = await safeFetchJson<{ memory: MemoryState }>(
             `/api/memory/context/${encodeURIComponent(id)}`,
             { method: 'DELETE' }
           );
-          if (res.ok && res.data?.memory) {
-            setMemoryState(res.data.memory);
-          }
+          if (res.ok && res.data?.memory) setMemoryState(res.data.memory);
         }}
         onClearMemory={async () => {
           const res = await safeFetchJson<{ memory: MemoryState }>('/api/memory', {
             method: 'DELETE',
           });
-          if (res.ok && res.data?.memory) {
-            setMemoryState(res.data.memory);
-          }
+          if (res.ok && res.data?.memory) setMemoryState(res.data.memory);
         }}
       />
+
       {/* Security Lock / PIN Modal */}
       {isPinModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
-          <div className="w-full max-w-md bg-slate-950 border border-amber-400/40 rounded-2xl shadow-2xl overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-3.5 bg-slate-900 border-b border-amber-500/20">
+          <div className="w-full max-w-sm bg-slate-950 border border-amber-400/40 rounded-2xl shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-4 py-3 bg-slate-900 border-b border-amber-500/20">
               <div className="flex items-center space-x-2">
                 <KeyRound className="w-4 h-4 text-amber-300" />
                 <span className="font-mono text-xs uppercase tracking-wider text-amber-300 font-semibold">
-                  {pinModalMode === 'setup'
-                    ? 'Configure Atlas Security PIN'
-                    : 'Verify PIN to Unlock Sensitive Actions'}
+                  {pinModalMode === 'setup' ? 'Configure Security PIN' : 'Verify PIN to Unlock'}
                 </span>
               </div>
               <button
@@ -1895,10 +2155,10 @@ export default function App() {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleSubmitPinModal} className="p-5 space-y-4">
+            <form onSubmit={handleSubmitPinModal} className="p-4 space-y-3">
               <p className="text-xs text-slate-300 leading-relaxed">
                 {pinModalMode === 'setup'
-                  ? 'Set a 4–32 character Security PIN. When armed, destructive terminal commands, outbound emails, and file modifications require this PIN.'
+                  ? 'Set a 4–32 character Security PIN to gate destructive terminal commands, outbound emails, and file modifications.'
                   : 'Enter your Security PIN to disarm the sensitive-action gate.'}
               </p>
               <input
@@ -1906,29 +2166,27 @@ export default function App() {
                 autoFocus
                 value={pinInput}
                 onChange={(e) => setPinInput(e.target.value)}
-                placeholder={pinModalMode === 'setup' ? 'Create Security PIN (min 4 chars)...' : 'Enter Security PIN...'}
-                className="w-full bg-slate-900 border border-amber-500/30 rounded-xl px-3.5 py-2.5 text-sm font-mono text-slate-100 focus:outline-none focus:border-amber-400"
+                placeholder={pinModalMode === 'setup' ? 'Create Security PIN...' : 'Enter Security PIN...'}
+                className="w-full bg-slate-900 border border-amber-500/30 rounded-xl px-3 py-2 text-sm font-mono text-slate-100 focus:outline-none focus:border-amber-400"
               />
-              {pinError && (
-                <p className="text-xs font-mono text-red-400">{pinError}</p>
-              )}
+              {pinError && <p className="text-xs font-mono text-red-400">{pinError}</p>}
               <div className="flex justify-end space-x-2">
                 <button
                   type="button"
                   onClick={() => setIsPinModalOpen(false)}
-                  className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-slate-300 font-mono text-xs rounded-lg border border-slate-700 cursor-pointer"
+                  className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-slate-300 font-mono text-xs rounded-lg border border-slate-700 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={!pinInput.trim() || isSubmittingPin}
-                  className="px-4 py-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-mono text-xs font-bold rounded-lg cursor-pointer"
+                  className="px-3.5 py-1.5 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-mono text-xs font-bold rounded-lg cursor-pointer"
                 >
                   {isSubmittingPin
                     ? 'Verifying...'
                     : pinModalMode === 'setup'
-                    ? 'Save & Arm Lock'
+                    ? 'Save & Arm'
                     : 'Unlock'}
                 </button>
               </div>

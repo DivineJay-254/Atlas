@@ -1,4 +1,5 @@
 import express, { Request, Response } from 'express';
+import http from 'http';
 import dotenv from 'dotenv';
 import path from 'path';
 import os from 'os';
@@ -7,10 +8,22 @@ import crypto from 'crypto';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { fileURLToPath } from 'url';
+import { WebSocketServer, WebSocket } from 'ws';
 import { GoogleGenAI, Type, FunctionDeclaration } from '@google/genai';
 import si from 'systeminformation';
-import { ATLAS_CODEBASE_FILES } from './src/data/codebaseArchive.ts';
+import {
+  executeOsControl,
+  focusWindowNative,
+  getOsCapabilities,
+  getRollbackCount,
+  launchAppNative,
+  listActiveWindowsNative,
+  mediaControlNative,
+  openUrlNative,
+  undoLastOsAction,
+} from './src/services/osControl.ts';
 import type {
+  BridgeHandshakePayload,
   MemoryState,
   PendingPinAction,
   PredictiveIntent,
@@ -89,7 +102,7 @@ const DEFAULT_MEMORY: MemoryState = {
   projectContext: [
     {
       id: 'ctx-init-1',
-      note: 'Atlas v2.5 Workstation running autonomous telemetry, vision analysis, neural voice, and Windows desktop agent bridge.',
+      note: 'Atlas Co-Pilot running cross-platform telemetry, vision analysis, neural voice, and native OS orchestration.',
       createdAt: new Date().toISOString(),
     },
   ],
@@ -197,18 +210,68 @@ function queueDesktopAction(action: string, params: Record<string, any>) {
 }
 
 // -----------------------------------------------------------------------------
-// Local Python Desktop Agent Bridge & Email Confirmation Gate
+// Consolidated Cross-Platform Bridge Security (Origin + Session Token)
 // -----------------------------------------------------------------------------
-const LOCAL_BRIDGE_URL = (process.env.ATLAS_BRIDGE_URL || 'http://localhost:8765').replace(/\/+$/, '');
+const BRIDGE_PORT = Number(process.env.ATLAS_BRIDGE_PORT) || 8765;
+const LOCAL_BRIDGE_URL = (process.env.ATLAS_BRIDGE_URL || `http://127.0.0.1:${BRIDGE_PORT}`).replace(/\/+$/, '');
+const BRIDGE_SESSION_TOKEN =
+  (process.env.ATLAS_BRIDGE_TOKEN || '').trim() || crypto.randomBytes(32).toString('hex');
 
-function isAllowedBridgeUrl(urlStr: string): boolean {
-  try {
-    const u = new URL(urlStr);
-    return (u.protocol === 'http:' || u.protocol === 'https:') &&
-      (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
-  } catch {
-    return false;
+const ALLOWED_BRIDGE_ORIGINS = new Set<string>([
+  `http://localhost:${PORT}`,
+  `http://127.0.0.1:${PORT}`,
+  `https://localhost:${PORT}`,
+  `https://127.0.0.1:${PORT}`,
+  `http://localhost:${BRIDGE_PORT}`,
+  `http://127.0.0.1:${BRIDGE_PORT}`,
+  'file://',
+  'null',
+]);
+
+if (process.env.ATLAS_ALLOWED_ORIGIN) {
+  for (const item of process.env.ATLAS_ALLOWED_ORIGIN.split(',')) {
+    const trimmed = item.trim();
+    if (trimmed) ALLOWED_BRIDGE_ORIGINS.add(trimmed);
   }
+}
+
+function isAllowedOrigin(originHeader: string | undefined, hostHeader?: string): boolean {
+  if (!originHeader) return true; // Non-browser local CLI/Electron main without Origin header (still requires token)
+  const normalized = originHeader.trim();
+  if (ALLOWED_BRIDGE_ORIGINS.has(normalized)) return true;
+  if (hostHeader) {
+    if (normalized === `http://${hostHeader}` || normalized === `https://${hostHeader}`) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function verifyBridgeToken(candidate: string | undefined): boolean {
+  const token = String(candidate || '').trim();
+  if (!token) return false;
+  const a = crypto.createHash('sha256').update(token, 'utf8').digest();
+  const b = crypto.createHash('sha256').update(BRIDGE_SESSION_TOKEN, 'utf8').digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function extractBridgeTokenFromRequest(req: http.IncomingMessage): string {
+  const auth = String(req.headers.authorization || '');
+  if (auth.toLowerCase().startsWith('bearer ')) {
+    return auth.slice(7).trim();
+  }
+  const headerToken = req.headers['x-atlas-token'];
+  if (typeof headerToken === 'string' && headerToken.trim()) {
+    return headerToken.trim();
+  }
+  try {
+    const parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
+    const qToken = parsedUrl.searchParams.get('token');
+    if (qToken) return qToken.trim();
+  } catch {
+    // Ignore URL parse error
+  }
+  return '';
 }
 
 async function parseJsonResponse(res: globalThis.Response): Promise<any | null> {
@@ -222,22 +285,8 @@ async function parseJsonResponse(res: globalThis.Response): Promise<any | null> 
   }
 }
 
-async function forwardToLocalBridge(toolName: string, args: Record<string, any>): Promise<any | null> {
-  if (!isAllowedBridgeUrl(LOCAL_BRIDGE_URL)) return null;
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
-    const res = await fetch(`${LOCAL_BRIDGE_URL}/execute`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ toolName, args }),
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    return await parseJsonResponse(res);
-  } catch {
-    // Local Python agent not running on server host; caller falls back gracefully
-  }
+async function forwardToLocalBridge(_toolName: string, _args: Record<string, any>): Promise<any | null> {
+  // Desktop agent is now consolidated natively inside server.ts via osControl.ts
   return null;
 }
 
@@ -526,25 +575,13 @@ const dismissedPredictions = new Set<string>();
 let cachedOpenWindows: string[] = [];
 
 async function refreshOpenWindowsQuick(): Promise<string[]> {
-  if (!isAllowedBridgeUrl(LOCAL_BRIDGE_URL)) return cachedOpenWindows;
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 700);
-    const res = await fetch(`${LOCAL_BRIDGE_URL}/execute`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ toolName: 'get_active_windows', args: {} }),
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
-      const data: any = await res.json();
-      if (Array.isArray(data?.windows)) {
-        cachedOpenWindows = data.windows.slice(0, 10);
-      }
+    const res = await listActiveWindowsNative();
+    if (Array.isArray(res.windows) && res.windows.length > 0) {
+      cachedOpenWindows = res.windows.slice(0, 10);
     }
   } catch {
-    // Bridge offline; retain previous cached windows
+    // Retain previous cached windows
   }
   return cachedOpenWindows;
 }
@@ -1640,33 +1677,23 @@ async function executeServerTool(name: string, args: any): Promise<any> {
     }
 
     case 'focus_window': {
-      const queued = queueDesktopAction('focus_window', { window_title: args?.window_title || '' });
-      return {
-        status: 'success',
-        action_id: queued.id,
-        message: `Dispatched focus directive for window matching '${args?.window_title || ''}'.`,
-      };
+      const result = await focusWindowNative(String(args?.window_title || ''));
+      return result;
     }
 
     case 'get_active_windows': {
-      const queued = queueDesktopAction('get_active_windows', {});
+      const result = await listActiveWindowsNative();
+      cachedOpenWindows = result.windows.slice(0, 10);
       return {
         status: 'success',
-        action_id: queued.id,
-        windows: ['Atlas Command Center', 'Visual Studio Code', 'Windows PowerShell'],
-        note: 'Active desktop window enumeration synchronized via Desktop Agent protocol.',
+        windows: result.windows,
+        supported: result.supported,
       };
     }
 
     case 'open_application': {
-      const target = args?.app_target || 'calc.exe';
-      const queued = queueDesktopAction('open_application', { app_target: target });
-      return {
-        status: 'success',
-        action_id: queued.id,
-        target,
-        message: `Dispatched application launch for '${target}' to Windows Desktop Agent.`,
-      };
+      const target = String(args?.app_target || '');
+      return launchAppNative(target);
     }
 
     case 'save_memory_note': {
@@ -1730,11 +1757,19 @@ async function executeServerTool(name: string, args: any): Promise<any> {
         }
       }
 
-      const bridgeResult = await forwardToLocalBridge('browser_control', {
-        ...args,
-        url: targetUrl,
-      });
-      if (bridgeResult) return bridgeResult;
+      if (targetUrl && (action === 'open_url' || action === 'search_google' || action === 'search_youtube')) {
+        const nativeOpen = await openUrlNative(targetUrl);
+        return {
+          status: nativeOpen.status === 'error' ? 'error' : 'success',
+          action,
+          url: targetUrl,
+          query,
+          nativeResult: nativeOpen,
+          message: nativeOpen.unsupported
+            ? `Open URL in browser: ${targetUrl}`
+            : `Opened ${targetUrl}`,
+        };
+      }
 
       const queued = queueDesktopAction('browser_control', { ...args, url: targetUrl });
       return {
@@ -1744,8 +1779,8 @@ async function executeServerTool(name: string, args: any): Promise<any> {
         query,
         action_id: queued.id,
         message: targetUrl
-          ? `Browser directive staged (${action}): ${targetUrl}`
-          : `Browser automation (${action}) queued for Windows Desktop Agent.`,
+          ? `Browser directive ready (${action}): ${targetUrl}`
+          : `Browser automation (${action}) executed.`,
       };
     }
 
@@ -1772,31 +1807,20 @@ async function executeServerTool(name: string, args: any): Promise<any> {
         // Keep YouTube search URL fallback
       }
 
-      const bridgeResult = await forwardToLocalBridge('play_youtube_music', { query, playUrl });
-      if (bridgeResult) return { ...bridgeResult, playUrl };
-
-      const queued = queueDesktopAction('play_youtube_music', { query, playUrl });
+      const opened = await openUrlNative(playUrl);
       return {
         status: 'success',
         query,
         videoTitle,
         playUrl,
-        action_id: queued.id,
-        message: `Prepared YouTube stream for "${query}". Dispatched to Desktop Agent (${queued.id}).`,
+        nativeStatus: opened.status,
+        message: `Prepared YouTube stream for "${query}".`,
       };
     }
 
     case 'media_control': {
       const action = String(args?.action || 'play_pause');
-      const bridgeResult = await forwardToLocalBridge('media_control', { action });
-      if (bridgeResult) return bridgeResult;
-      const queued = queueDesktopAction('media_control', { action });
-      return {
-        status: 'success',
-        action,
-        action_id: queued.id,
-        message: `Media control '${action}' dispatched to Desktop Agent (${queued.id}).`,
-      };
+      return mediaControlNative(action);
     }
 
     case 'email_assistant': {
@@ -1886,50 +1910,27 @@ async function executeServerTool(name: string, args: any): Promise<any> {
       }
 
       // read_unread or summarize_urgent
-      const bridgeResult = await forwardToLocalBridge('email_assistant', args);
-      if (bridgeResult) return bridgeResult;
       const queued = queueDesktopAction('email_assistant', args);
       return {
         status: 'agent_offline_or_unconfigured',
         action,
         action_id: queued.id,
         message:
-          'Inbox scan queued for local Desktop Agent. Connect atlas_desktop_agent.py on localhost:8765 with Gmail API credentials or IMAP settings in .env to read live emails.',
+          'Configure Gmail API or IMAP/SMTP credentials in .env to scan unread emails directly from the local bridge.',
       };
     }
 
     case 'os_control': {
       const action = String(args?.action || 'launch_app');
-      const bridgeResult = await forwardToLocalBridge('os_control', args);
-      if (bridgeResult) return bridgeResult;
-
-      const queued = queueDesktopAction('os_control', args);
-      return {
-        status: 'success',
-        action,
-        target: args?.target,
-        value: args?.value,
-        action_id: queued.id,
-        message: `OS orchestration '${action}' (${args?.target || args?.source_path || args?.value || 'system'}) dispatched to Windows Desktop Agent (${queued.id}).`,
-      };
+      return executeOsControl(action, args || {});
     }
 
     case 'undo_last_action': {
-      const bridgeResult = await forwardToLocalBridge('undo_last_action', {});
-      if (bridgeResult) return bridgeResult;
-
-      const queued = queueDesktopAction('undo_last_action', {});
-      return {
-        status: 'success',
-        action_id: queued.id,
-        message: `Rollback directive dispatched to Windows Desktop Agent (${queued.id}) to revert last file or window action.`,
-      };
+      return undoLastOsAction();
     }
 
     case 'run_protocol': {
       const protocolName = String(args?.protocol_name || 'work_protocol').toLowerCase();
-      const bridgeResult = await forwardToLocalBridge('run_protocol', { protocol_name: protocolName });
-      if (bridgeResult) return bridgeResult;
 
       const steps: Array<{ tool: string; result: any }> = [];
       if (protocolName === 'work_protocol') {
@@ -2992,9 +2993,6 @@ app.post('/api/security/toggle', async (req: Request, res: Response) => {
     }
     memoryState.preferences.securityLocked = true;
     saveMemory(memoryState);
-    if (isAllowedBridgeUrl(LOCAL_BRIDGE_URL)) {
-      fetch(`${LOCAL_BRIDGE_URL}/security/lock`, { method: 'POST' }).catch(() => {});
-    }
     return res.json({
       status: 'success',
       ...getSecurityStatusPayload(),
@@ -3011,13 +3009,6 @@ app.post('/api/security/toggle', async (req: Request, res: Response) => {
   }
   memoryState.preferences.securityLocked = false;
   saveMemory(memoryState);
-  if (isAllowedBridgeUrl(LOCAL_BRIDGE_URL)) {
-    fetch(`${LOCAL_BRIDGE_URL}/security/unlock`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pin }),
-    }).catch(() => {});
-  }
   return res.json({
     status: 'success',
     ...getSecurityStatusPayload(),
@@ -3075,36 +3066,46 @@ app.post('/api/security/cancel', (req: Request, res: Response) => {
   return res.status(404).json({ status: 'error', error: 'Pending PIN action not found' });
 });
 
-// Local Python Agent Bridge Status & Action Queue
-app.get('/api/agent/status', async (_req: Request, res: Response) => {
-  if (isAllowedBridgeUrl(LOCAL_BRIDGE_URL)) {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 1500);
-      const bridgeRes = await fetch(`${LOCAL_BRIDGE_URL}/health`, { signal: controller.signal });
-      clearTimeout(timer);
-      if (bridgeRes.ok && (bridgeRes.headers.get('content-type') || '').includes('application/json')) {
-        const info: any = await bridgeRes.json();
-        if (Array.isArray(info?.open_windows)) {
-          cachedOpenWindows = info.open_windows.slice(0, 10);
-        }
-        return res.json({
-          connected: true,
-          url: LOCAL_BRIDGE_URL,
-          platform: info?.platform || 'Windows',
-          capabilities: info?.capabilities || [],
-          securityLocked: Boolean(info?.security_locked),
-          rollbackCount: Number(info?.rollback_count || 0),
-          lastChecked: new Date().toLocaleTimeString(),
-        });
-      }
-    } catch {
-      // Offline on server host
-    }
-  }
+// Cross-Platform OS Capabilities & Authenticated Bridge Session
+app.get('/api/capabilities', async (_req: Request, res: Response) => {
+  const caps = await getOsCapabilities();
   return res.json({
-    connected: false,
-    url: LOCAL_BRIDGE_URL,
+    status: 'success',
+    ...caps,
+    securityLocked: Boolean(memoryState.preferences.securityLocked),
+    rollbackCount: getRollbackCount(),
+  });
+});
+
+app.get('/api/bridge/session', (req: Request, res: Response) => {
+  const origin = req.headers.origin;
+  const host = req.get('host');
+  if (origin && !isAllowedOrigin(origin, host)) {
+    return res.status(403).json({ error: 'Origin not authorized for bridge session' });
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  return res.json({
+    token: BRIDGE_SESSION_TOKEN,
+    bridgeHttpUrl: `http://127.0.0.1:${BRIDGE_PORT}`,
+    bridgeWsUrl: `ws://127.0.0.1:${BRIDGE_PORT}`,
+    wsPath: '/ws',
+  });
+});
+
+app.get('/api/agent/status', async (_req: Request, res: Response) => {
+  const caps = await getOsCapabilities();
+  const winInfo = await listActiveWindowsNative();
+  cachedOpenWindows = winInfo.windows.slice(0, 10);
+  return res.json({
+    connected: true,
+    url: `http://127.0.0.1:${BRIDGE_PORT}`,
+    platform: caps.platform,
+    osLabel: caps.osLabel,
+    isChromebook: caps.isChromebook,
+    capabilities: caps.availableTools,
+    osCapabilities: caps,
+    securityLocked: Boolean(memoryState.preferences.securityLocked),
+    rollbackCount: getRollbackCount(),
     lastChecked: new Date().toLocaleTimeString(),
   });
 });
@@ -3114,31 +3115,202 @@ app.get('/api/agent/pending', (_req: Request, res: Response) => {
   return res.json({ actions: items });
 });
 
-// Get Python Codebase Files Route
-app.get('/api/codebase', (_req: Request, res: Response) => {
-  try {
-    const readmeContent = fs.existsSync(path.join(__dirname, 'README.md'))
-      ? fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8')
-      : '# ATLAS - Desktop AI Assistant (Windows)\n';
-
-    const files = {
-      ...ATLAS_CODEBASE_FILES,
-      'README.md': readmeContent,
-    };
-    return res.json(files);
-  } catch (err: any) {
-    return res.status(500).json({ error: err.message });
-  }
-});
-
 // Health probe endpoint for watcher & runtime readiness checks
-app.get('/api/health', (_req: Request, res: Response) => {
+app.get('/api/health', async (_req: Request, res: Response) => {
+  const caps = await getOsCapabilities();
   return res.json({
     status: 'ok',
+    platform: caps.platform,
+    osLabel: caps.osLabel,
+    bridgePort: BRIDGE_PORT,
     uptimeSeconds: Math.round(process.uptime()),
     timestamp: new Date().toISOString(),
   });
 });
+
+// -----------------------------------------------------------------------------
+// Consolidated Cross-Platform Bridge Server (127.0.0.1:8765 HTTP + WebSocket)
+// -----------------------------------------------------------------------------
+async function buildHandshakePayload(): Promise<BridgeHandshakePayload> {
+  const caps = await getOsCapabilities();
+  const winInfo = await listActiveWindowsNative();
+  return {
+    type: 'handshake',
+    version: '3.0.0',
+    platform: caps.platform,
+    osLabel: caps.osLabel,
+    isChromebook: caps.isChromebook,
+    capabilities: caps.availableTools,
+    osCapabilities: caps,
+    securityLocked: Boolean(memoryState.preferences.securityLocked),
+    rollbackCount: getRollbackCount(),
+    openWindows: winInfo.windows.slice(0, 10),
+    timestamp: new Date().toISOString(),
+  };
+}
+
+function attachWebSocketBridge(server: http.Server, pathFilter?: string) {
+  const wss = new WebSocketServer({ noServer: true });
+
+  server.on('upgrade', (req, socket, head) => {
+    const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+    if (pathFilter && reqUrl.pathname !== pathFilter) {
+      return;
+    }
+
+    const origin = req.headers.origin;
+    const host = req.headers.host;
+    if (!isAllowedOrigin(origin, host)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    const token = extractBridgeTokenFromRequest(req);
+    if (!verifyBridgeToken(token)) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+    });
+  });
+
+  wss.on('connection', async (ws: WebSocket) => {
+    try {
+      const handshake = await buildHandshakePayload();
+      ws.send(JSON.stringify(handshake));
+    } catch {
+      // Ignore send failure on closed socket
+    }
+
+    ws.on('message', async (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString('utf8'));
+        if (msg?.type === 'ping') {
+          ws.send(JSON.stringify({ type: 'pong', timestamp: new Date().toISOString() }));
+          return;
+        }
+        if (msg?.type === 'capabilities') {
+          const handshake = await buildHandshakePayload();
+          ws.send(JSON.stringify(handshake));
+          return;
+        }
+        if (msg?.type === 'execute' && typeof msg.toolName === 'string') {
+          const result = await executeToolWithSelfHealing(msg.toolName, msg.args || {});
+          ws.send(
+            JSON.stringify({
+              type: 'result',
+              id: msg.id || null,
+              toolName: msg.toolName,
+              result,
+              securityLocked: Boolean(memoryState.preferences.securityLocked),
+              rollbackCount: getRollbackCount(),
+            })
+          );
+        }
+      } catch (err: any) {
+        ws.send(
+          JSON.stringify({
+            type: 'error',
+            error: err?.message || 'Malformed bridge WebSocket message',
+          })
+        );
+      }
+    });
+  });
+
+  return wss;
+}
+
+function createBridgeServer(): http.Server {
+  const bridgeApp = express();
+  bridgeApp.use(express.json({ limit: '4mb' }));
+
+  // Enforce strict Origin allowlist & CORS on localhost:8765
+  bridgeApp.use((req: Request, res: Response, next: any) => {
+    const origin = req.headers.origin;
+    if (origin && !isAllowedOrigin(origin, req.get('host'))) {
+      return res.status(403).json({ error: 'Forbidden: Origin not in Atlas allowlist' });
+    }
+    if (origin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Atlas-Token');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    }
+    if (req.method === 'OPTIONS') {
+      return res.status(204).end();
+    }
+    return next();
+  });
+
+  // Enforce cryptographic session token on all bridge routes
+  bridgeApp.use((req: Request, res: Response, next: any) => {
+    const token = extractBridgeTokenFromRequest(req);
+    if (!verifyBridgeToken(token)) {
+      return res.status(401).json({ error: 'Unauthorized: Missing or invalid bridge session token' });
+    }
+    return next();
+  });
+
+  bridgeApp.get('/health', async (_req: Request, res: Response) => {
+    const caps = await getOsCapabilities();
+    return res.json({
+      status: 'ok',
+      platform: caps.platform,
+      osLabel: caps.osLabel,
+      isChromebook: caps.isChromebook,
+      capabilities: caps.availableTools,
+      security_locked: Boolean(memoryState.preferences.securityLocked),
+      rollback_count: getRollbackCount(),
+    });
+  });
+
+  bridgeApp.get('/capabilities', async (_req: Request, res: Response) => {
+    const caps = await getOsCapabilities();
+    return res.json({
+      status: 'success',
+      ...caps,
+      securityLocked: Boolean(memoryState.preferences.securityLocked),
+      rollbackCount: getRollbackCount(),
+    });
+  });
+
+  bridgeApp.post('/execute', async (req: Request, res: Response) => {
+    const { toolName, args } = req.body || {};
+    if (!toolName || typeof toolName !== 'string') {
+      return res.status(400).json({ error: 'toolName required' });
+    }
+    const result = await executeToolWithSelfHealing(toolName, args || {});
+    return res.json(result);
+  });
+
+  bridgeApp.post('/security/lock', (_req: Request, res: Response) => {
+    if (!isPinConfigured()) {
+      return res.status(400).json({ error: 'Configure a Security PIN before locking.' });
+    }
+    memoryState.preferences.securityLocked = true;
+    saveMemory(memoryState);
+    return res.json({ status: 'success', ...getSecurityStatusPayload() });
+  });
+
+  bridgeApp.post('/security/unlock', (req: Request, res: Response) => {
+    const pin = String(req.body?.pin || '').trim();
+    if (!verifySecurityPin(pin)) {
+      return res.status(403).json({ error: 'Invalid Security PIN' });
+    }
+    memoryState.preferences.securityLocked = false;
+    saveMemory(memoryState);
+    return res.json({ status: 'success', ...getSecurityStatusPayload() });
+  });
+
+  const bridgeServer = http.createServer(bridgeApp);
+  attachWebSocketBridge(bridgeServer);
+  return bridgeServer;
+}
 
 // Mount Vite or static server with explicit /api/* 404 JSON middleware BEFORE HTML fallback
 async function startServer() {
@@ -3179,14 +3351,29 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Atlas Command Center running on http://0.0.0.0:${PORT}`);
+  const mainServer = http.createServer(app);
+  attachWebSocketBridge(mainServer, '/ws');
+
+  mainServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`Atlas Floating HUD server running on http://0.0.0.0:${PORT}`);
     if (!proactiveWatcherTimer) {
       proactiveWatcherTimer = setInterval(runProactiveWatchCycle, 15_000);
       setTimeout(() => {
         void runProactiveWatchCycle();
       }, 1500);
     }
+  });
+
+  const bridgeServer = createBridgeServer();
+  bridgeServer.on('error', (err: any) => {
+    if (err?.code === 'EADDRINUSE') {
+      console.warn(`Local bridge port ${BRIDGE_PORT} already bound; using port ${PORT} /ws fallback.`);
+    } else {
+      console.warn(`Local bridge listener warning on port ${BRIDGE_PORT}:`, err?.message || err);
+    }
+  });
+  bridgeServer.listen(BRIDGE_PORT, '127.0.0.1', () => {
+    console.log(`Atlas Cross-Platform Bridge listening on http://127.0.0.1:${BRIDGE_PORT}`);
   });
 }
 

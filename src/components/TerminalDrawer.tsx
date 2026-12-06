@@ -5,18 +5,24 @@ interface TerminalDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   onRunCommand: (command: string) => Promise<any>;
+  shellName?: string;
+  osLabel?: string;
 }
 
 export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
   isOpen,
   onClose,
-  onRunCommand
+  onRunCommand,
+  shellName = 'bash',
+  osLabel = 'Host OS',
 }) => {
+  const promptPrefix =
+    shellName === 'PowerShell' ? 'PS C:\\Atlas>' : shellName === 'zsh' ? 'atlas@mac ~ %' : 'atlas@host:~$';
   const [command, setCommand] = useState('');
   const [history, setHistory] = useState<Array<{ cmd: string; output: string; status: 'success' | 'blocked' | 'error' | 'pin_required' }>>([
     {
-      cmd: 'Get-ExecutionPolicy',
-      output: 'RemoteSigned - Atlas security rails active.',
+      cmd: 'whoami',
+      output: `Atlas security rails active (${osLabel} · ${shellName}).`,
       status: 'success'
     }
   ]);
@@ -72,7 +78,7 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
           <div className="flex items-center space-x-2">
             <Terminal className="w-4 h-4 text-cyan-400" />
             <span className="font-mono text-xs uppercase tracking-wider text-cyan-300 font-semibold">
-              Atlas Windows Security Shell (PowerShell Core)
+              Atlas Security Shell ({osLabel} · {shellName})
             </span>
           </div>
           <div className="flex items-center space-x-3">
@@ -103,7 +109,7 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
           {history.map((item, index) => (
             <div key={index} className="space-y-1">
               <div className="flex items-center space-x-2 text-cyan-400">
-                <span>PS C:\Atlas&gt;</span>
+                <span>{promptPrefix}</span>
                 <span className="text-slate-200 font-semibold">{item.cmd}</span>
                 {item.status === 'blocked' && (
                   <span className="bg-red-950/80 text-red-400 text-[10px] px-1.5 py-0.2 rounded border border-red-500/40 flex items-center space-x-1">
@@ -144,12 +150,12 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
 
         {/* Input Bar */}
         <form onSubmit={handleSubmit} className="p-3 bg-slate-900 border-t border-cyan-500/20 flex items-center space-x-2">
-          <span className="font-mono text-cyan-400 text-xs pl-2">PS C:\Atlas&gt;</span>
+          <span className="font-mono text-cyan-400 text-xs pl-2">{promptPrefix}</span>
           <input
             type="text"
             value={command}
             onChange={(e) => setCommand(e.target.value)}
-            placeholder="Try: dir, ipconfig, get_system_specs, or custom PowerShell command..."
+            placeholder="Try: whoami, uname, ls, df, ps, ping..."
             className="flex-1 bg-black/60 border border-cyan-500/30 rounded-lg px-3 py-2 text-xs font-mono text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-400"
           />
           <button

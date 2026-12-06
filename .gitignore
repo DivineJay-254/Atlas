@@ -6,3 +6,7 @@ coverage/
 *.log
 .env*
 !.env.example
+atlas_memory.json
+atlas_security.json
+atlas_custom_skills.json
+.atlas_trash/

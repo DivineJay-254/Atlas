@@ -1,0 +1,21 @@
+{
+  "preferences": {
+    "commanderTitle": "Sir",
+    "atlasModel": "gemini-4-hydrogen",
+    "securityLocked": false,
+    "watchThresholds": {
+      "cpu": 85,
+      "memory": 85,
+      "battery": 20
+    }
+  },
+  "projectContext": [
+    {
+      "id": "ctx-init-1",
+      "note": "Atlas Co-Pilot running cross-platform telemetry, vision analysis, neural voice, and native OS orchestration.",
+      "createdAt": "2026-01-01T00:00:00.000Z"
+    }
+  ],
+  "directives": [],
+  "diagnostics": []
+}

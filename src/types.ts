@@ -103,14 +103,56 @@ export interface PendingEmailDraft {
   status: 'pending_confirmation' | 'sent' | 'cancelled';
 }
 
+export interface OsHardwareControls {
+  volume: boolean;
+  brightness: boolean;
+  powerControl: boolean;
+  windowManagement: boolean;
+  appLaunch: boolean;
+  fileOrganization: boolean;
+  mediaKeys: boolean;
+  browserLaunch: boolean;
+}
+
+export interface OsCapabilities {
+  platform: 'win32' | 'darwin' | 'linux' | string;
+  osLabel: string;
+  isChromebook: boolean;
+  isWebOnly: boolean;
+  shellName: 'PowerShell' | 'zsh' | 'bash' | string;
+  hardwareControls: OsHardwareControls;
+  availableTools: string[];
+  downloadsDir: string;
+  volumePercent?: number | null;
+  brightnessPercent?: number | null;
+}
+
 export interface AgentBridgeStatus {
   connected: boolean;
+  wsConnected?: boolean;
   url: string;
   platform?: string;
+  osLabel?: string;
+  isChromebook?: boolean;
   capabilities?: string[];
+  osCapabilities?: OsCapabilities;
   securityLocked?: boolean;
   rollbackCount?: number;
   lastChecked: string;
+}
+
+export interface BridgeHandshakePayload {
+  type: 'handshake';
+  version: string;
+  platform: string;
+  osLabel: string;
+  isChromebook: boolean;
+  capabilities: string[];
+  osCapabilities: OsCapabilities;
+  securityLocked: boolean;
+  rollbackCount: number;
+  openWindows: string[];
+  timestamp: string;
 }
 
 export type AtlasModelId = 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite';

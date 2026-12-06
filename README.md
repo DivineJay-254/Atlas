@@ -1,30 +1,59 @@
-# ATLAS - Autonomous Windows Desktop AI Co-Pilot
-> Full-system Windows AI workstation co-pilot powered by Google AI Studio, `@google/genai` (Node.js & Python SDKs), Playwright browser automation, Gmail/SMTP integration, hardware/window orchestration, and full-duplex wake-word voice control.
+# ATLAS — Cross-Platform Floating AI Co-Pilot
+
+A compact, always-on-top AI co-pilot for **Windows**, **macOS**, and **Chromebook / Linux** powered by `@google/genai`, Node.js/TypeScript, WebSockets, Document Picture-in-Picture, PWA, and Electron.
 
 ---
 
-## ⚡ Architecture Overview
+## Key Features
 
-1. **Full-Duplex Always-On Voice & Wake-Word (`"Atlas"`)** with immediate speech barge-in interruption and pitch-based (`Sir`/`Madam`) detection.
-2. **Browser & Media Automation** (`browser_control`, `play_youtube_music`, `media_control`) using `webbrowser`, Playwright, and `pyautogui` media keys.
-3. **Autonomous Email Management** (`email_assistant`) via Gmail API (`google-api-python-client`) or IMAP/SMTP with a mandatory confirmation gate before sending.
-4. **Complete Laptop & Window Orchestration** (`os_control`) for launching/snapping/closing apps (`pygetwindow`), brightness (`screen-brightness-control`), volume (`pycaw`), lock/sleep, Wi-Fi/Bluetooth toggles, and file organization in Desktop/Documents/Downloads.
-5. **Composite Workflow Protocols (`run_protocol`) & FastAPI/WebSocket Bridge** (`http://localhost:8765`) linking the React HUD directly to `atlas_desktop_agent.py`.
+- **Compact Floating HUD & Collapsible Drawer**: Sleek ~348px translucent glassmorphism widget with an interactive voice orb, waveform visualizer, quick directive input, and a smooth drawer for conversation feed, dynamic OS hardware controls, custom skills, and settings.
+- **Pop-Out Mini Window (Document Picture-in-Picture)**: Keeps an interactive Atlas orb floating above browser tabs and other desktop apps on Windows, macOS, and Chromebook.
+- **Cross-Platform Local Bridge (`http://127.0.0.1:8765`)**: Consolidated directly inside `server.ts` using `src/services/osControl.ts` — no separate Python agent setup required.
+  - **Windows (`win32`)**: PowerShell / native controls for volume, display brightness, lock/sleep, window focus/snap, app launch allowlist, and Downloads/Desktop/Documents organization.
+  - **macOS (`darwin`)**: AppleScript (`osascript`), `pmset`, and `open -a` for volume, lock/sleep, window activation, app launch, and file organization.
+  - **Chromebook / Linux (`linux` / ChromeOS)**: Automatically hides unsupported hardware sliders and preserves `~/Downloads` organization, browser actions, telemetry, email confirmation gate, and cloud workflows.
+- **Security Controls**:
+  - `Origin` allowlist + cryptographic session token (`ATLAS_BRIDGE_TOKEN`) enforced on HTTP & WebSocket endpoints on port `8765`.
+  - Configurable **Security PIN Gate** protecting outbound emails, mutating terminal commands, and file modifications.
+  - Full-duplex `"Atlas"` wake-word voice engine with `"shut up"` / `"mic on"` mute control and pitch-based (`Sir` / `Madam`) detection.
 
 ---
 
-## 🚀 Quick Start on Windows
+## Quick Start (Windows, macOS & Linux/Chromebook)
 
+### 1. Prerequisites
+- **Node.js 20+** and **npm** (or **bun**)
+- Copy `.env.example` to `.env` (or `atlas_memory.example.json` to `atlas_memory.json` if customizing defaults) and set `GEMINI_API_KEY`.
+
+### 2. Run the Floating HUD + Consolidated Local Bridge
 ```bash
-python -m venv venv
-.\venv\Scripts\Activate.ps1
-pip install --upgrade pip
-pip install -r requirements.txt
-playwright install chromium
-python launch_atlas.py
+npm install
+npm run dev
 ```
+This starts:
+- **Floating HUD Web App & API**: `http://localhost:3000`
+- **Authenticated Local OS Bridge (HTTP + WebSocket)**: `http://127.0.0.1:8765`
 
-Or run the standalone FastAPI/WebSocket bridge directly so the web HUD connects to your laptop on port `8765`:
+### 3. Always-On-Top Modes
+
+#### Chromebook (PWA + Document Picture-in-Picture)
+1. Open `http://localhost:3000` in Chrome on ChromeOS.
+2. Click **Install App** in the Atlas header (or Chrome's address bar install icon) to install Atlas as a standalone Chromebook app.
+3. Click the **Pop-Out Mini Window (PiP)** button to keep the floating Atlas orb pinned above Chrome tabs and Android/Linux apps.
+
+#### Windows & macOS (Frameless Transparent Electron Window)
+Install Electron locally once (`npm install -D electron`) and launch:
 ```bash
-python atlas_desktop_agent.py
+npm run electron
+```
+Atlas opens as a frameless, transparent, always-on-top floating overlay. Press **`Alt+Shift+A`** anytime to toggle visibility.
+
+---
+
+## Production Build & Typecheck
+
+```bash
+npm run lint
+npm run build
+NODE_ENV=production npm start
 ```
