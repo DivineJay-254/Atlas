@@ -119,7 +119,6 @@ export async function getOsCapabilities(forceRefresh = false): Promise<OsCapabil
         'media_control',
         'browser_control',
         'telemetry',
-        'email_assistant',
       ],
       downloadsDir,
     };
@@ -152,7 +151,6 @@ export async function getOsCapabilities(forceRefresh = false): Promise<OsCapabil
         'media_control',
         'browser_control',
         'telemetry',
-        'email_assistant',
       ],
       downloadsDir,
     };
@@ -178,7 +176,6 @@ export async function getOsCapabilities(forceRefresh = false): Promise<OsCapabil
         'file_organization',
         'browser_control',
         'telemetry',
-        'email_assistant',
         ...(hasXdgOpen ? ['app_launch'] : []),
       ],
       downloadsDir,
@@ -218,7 +215,6 @@ export async function getOsCapabilities(forceRefresh = false): Promise<OsCapabil
         'file_organization',
         'browser_control',
         'telemetry',
-        'email_assistant',
         ...(volumeOk ? ['volume'] : []),
         ...(hasBrightnessctl ? ['brightness'] : []),
         ...(windowOk ? ['window_management'] : []),

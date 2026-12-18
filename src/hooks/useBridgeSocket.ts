@@ -18,7 +18,7 @@ const FALLBACK_WEB_CAPABILITIES: OsCapabilities = {
     mediaKeys: false,
     browserLaunch: true,
   },
-  availableTools: ['browser_control', 'telemetry', 'email_assistant'],
+  availableTools: ['browser_control', 'telemetry'],
   downloadsDir: '~/Downloads',
 };
 
@@ -91,6 +91,17 @@ export function useBridgeSocket() {
     sessionRef.current = sessionRes.data;
     const token = encodeURIComponent(sessionRes.data.token);
     const isElectronHost = Boolean((window as any).atlasElectron?.isElectron);
+    const isLocalHost =
+      window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1' ||
+      window.location.hostname === '::1';
+
+    // In hosted preview iframes (where proxies may reject WS upgrades with console errors),
+    // stay cleanly on HTTP mode unless Electron, localhost, or manual Sync requested.
+    if (!isElectronHost && !isLocalHost && !forceRetry) {
+      await fetchCapabilities();
+      return;
+    }
 
     // Use same-origin /ws in browser & preview so proxy/TLS works seamlessly; direct 8765 only in Electron
     const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';

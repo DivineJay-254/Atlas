@@ -16,7 +16,6 @@ import {
   Activity,
   Globe,
   Music,
-  Mail,
   Sliders,
   Workflow,
   ExternalLink,
@@ -68,8 +67,6 @@ export const DirectivesFeed: React.FC<DirectivesFeedProps> = ({
       case 'play_youtube_music':
       case 'media_control':
         return <Music className="w-3.5 h-3.5 text-emerald-400" />;
-      case 'email_assistant':
-        return <Mail className="w-3.5 h-3.5 text-amber-400" />;
       case 'os_control':
         return <Sliders className="w-3.5 h-3.5 text-cyan-300" />;
       case 'run_protocol':
@@ -230,18 +227,6 @@ export const DirectivesFeed: React.FC<DirectivesFeedProps> = ({
                       </div>
                     )}
 
-                    {tc.name === 'email_assistant' && (
-                      <div className="space-y-1 text-[11px] text-slate-300">
-                        <p>{tc.result?.message}</p>
-                        {tc.result?.to && (
-                          <div className="bg-black/60 p-2 rounded border border-amber-500/30 text-[10px] space-y-0.5">
-                            <div>To: {tc.result.to}</div>
-                            <div>Subject: {tc.result.subject}</div>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
                     {tc.name === 'run_protocol' && (
                       <div className="space-y-1.5 text-[11px] text-slate-300">
                         <div className="text-purple-300 font-semibold">{tc.result?.message}</div>
@@ -390,7 +375,6 @@ export const DirectivesFeed: React.FC<DirectivesFeedProps> = ({
                       'run_terminal_command',
                       'browser_control',
                       'play_youtube_music',
-                      'email_assistant',
                       'run_protocol',
                       'predictive_engine',
                       'skill_synthesizer',

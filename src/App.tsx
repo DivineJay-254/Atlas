@@ -15,8 +15,6 @@ import {
   Monitor,
   AlertTriangle,
   X,
-  Mail,
-  CheckCircle,
   Lock,
   Undo2,
   Mic,
@@ -41,6 +39,9 @@ import {
   AppWindow,
   Flame,
   RefreshCw,
+  LogOut,
+  Activity,
+  ShieldCheck,
 } from 'lucide-react';
 import { DirectivesFeed } from './components/DirectivesFeed';
 import { TerminalDrawer } from './components/TerminalDrawer';
@@ -49,16 +50,36 @@ import { PipMiniHud } from './components/PipMiniHud';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { AtlasRobotAvatar } from './components/AtlasRobotAvatar';
+import { AuthScreen } from './components/AuthScreen';
+import { PermissionsModal } from './components/PermissionsModal';
+import { ConfirmActionModal } from './components/ConfirmActionModal';
+import { ExecutionLogDrawer } from './components/ExecutionLogDrawer';
 import { useVoiceEngine } from './hooks/useVoiceEngine';
 import { useBridgeSocket } from './hooks/useBridgeSocket';
+import {
+  authService,
+  getUserInitials,
+  loadOrCreateUserSettings,
+  saveUserSettings,
+} from './services/authService';
+import {
+  desktopBridge,
+  evaluateActionSafety,
+  getBridgeModeLabel,
+  isToolAllowedByPermissions,
+} from './services/desktopBridge';
 import { safeFetchJson } from './utils/safeFetchJson';
 import {
   AtlasModelId,
+  AtlasPermissions,
+  AuthSession,
+  DEFAULT_PERMISSIONS,
+  ExecutionLogEntry,
   LearningCategory,
   MemoryPreferences,
   MemoryState,
   Message,
-  PendingEmailDraft,
+  PendingConfirmationAction,
   PredictiveIntent,
   ProactiveAlert,
   SynthesizedSkill,
@@ -69,6 +90,20 @@ import {
 type DrawerTab = 'feed' | 'controls' | 'skills' | 'settings';
 
 export default function App() {
+  // Google-only Firebase Authentication
+  const [authSession, setAuthSession] = useState<AuthSession | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [permissions, setPermissions] = useState<AtlasPermissions>(() => ({
+    ...DEFAULT_PERMISSIONS,
+  }));
+  const [safeMode, setSafeMode] = useState(true);
+  const onboardingCompletedRef = useRef(false);
+  const [isPermissionsOpen, setIsPermissionsOpen] = useState(false);
+  const [isPermissionsOnboarding, setIsPermissionsOnboarding] = useState(false);
+  const [isLogDrawerOpen, setIsLogDrawerOpen] = useState(false);
+  const [executionLogs, setExecutionLogs] = useState<ExecutionLogEntry[]>([]);
+  const [pendingConfirmQueue, setPendingConfirmQueue] = useState<PendingConfirmationAction[]>([]);
+
   const [commanderTitle, setCommanderTitle] = useState<'Sir' | 'Madam'>('Sir');
   const [atlasModel, setAtlasModel] = useState<AtlasModelId>('gemini-4-hydrogen');
   const [voicePitchHz, setVoicePitchHz] = useState<number>(128);
@@ -146,7 +181,6 @@ export default function App() {
   const [newSkillPrompt, setNewSkillPrompt] = useState('');
 
   const [activeAlert, setActiveAlert] = useState<ProactiveAlert | null>(null);
-  const [pendingDrafts, setPendingDrafts] = useState<PendingEmailDraft[]>([]);
   const [anticipatedIntent, setAnticipatedIntent] = useState<PredictiveIntent | null>(null);
 
   // Screen Vision State
@@ -171,6 +205,112 @@ export default function App() {
   const isAudioMutedRef = useRef(isAudioMuted);
   isAudioMutedRef.current = isAudioMuted;
 
+  const bridgeModeLabel = useMemo(() => getBridgeModeLabel(), []);
+  const activeConfirmation = pendingConfirmQueue[0] || null;
+
+  const appendExecutionLog = useCallback(
+    (entry: Omit<ExecutionLogEntry, 'id' | 'timestamp'>): string => {
+      const id = `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const full: ExecutionLogEntry = {
+        ...entry,
+        id,
+        timestamp: new Date().toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        }),
+      };
+      setExecutionLogs((prev) => [full, ...prev].slice(0, 120));
+      return id;
+    },
+    []
+  );
+
+  const updateExecutionLog = useCallback(
+    (id: string, patch: Partial<ExecutionLogEntry>) => {
+      setExecutionLogs((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, ...patch } : item))
+      );
+    },
+    []
+  );
+
+  // Sync Firebase auth listener and load per-user settings from Firestore
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = authService.onAuthStateChange((session, firebaseUser) => {
+      if (!active) return;
+      setAuthSession(session);
+      setAuthReady(true);
+      if (!session || !firebaseUser) {
+        onboardingCompletedRef.current = false;
+        setIsPermissionsOpen(false);
+        setIsPermissionsOnboarding(false);
+        return;
+      }
+
+      loadOrCreateUserSettings(firebaseUser)
+        .then((saved) => {
+          if (!active) return;
+          setPermissions(saved.permissions);
+          setSafeMode(saved.safeMode);
+          if (saved.commanderTitle) {
+            setCommanderTitle(saved.commanderTitle);
+          }
+          onboardingCompletedRef.current = saved.onboardingCompleted;
+          if (!saved.onboardingCompleted) {
+            setIsPermissionsOnboarding(true);
+            setIsPermissionsOpen(true);
+          } else {
+            setIsPermissionsOnboarding(false);
+          }
+        })
+        .catch((err) => {
+          console.error('Failed to load user settings from Firestore:', err);
+        });
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  const handleSavePermissions = useCallback(
+    (nextPerms: AtlasPermissions, nextSafeMode: boolean, markOnboarded = true) => {
+      const nextOnboarded = markOnboarded ? true : onboardingCompletedRef.current;
+      onboardingCompletedRef.current = nextOnboarded;
+      setPermissions(nextPerms);
+      setSafeMode(nextSafeMode);
+      if (authSession?.user?.id) {
+        saveUserSettings(authSession.user.id, {
+          permissions: nextPerms,
+          safeMode: nextSafeMode,
+          onboardingCompleted: nextOnboarded,
+          commanderTitle,
+        }).catch((err) => {
+          console.error('Failed to save user settings to Firestore:', err);
+        });
+      }
+      setIsPermissionsOpen(false);
+      setIsPermissionsOnboarding(false);
+    },
+    [authSession?.user?.id, commanderTitle]
+  );
+
+  const handleSignOut = useCallback(async () => {
+    handleBargeInRef.current?.();
+    await authService.signOut();
+    onboardingCompletedRef.current = false;
+    setPendingConfirmQueue([]);
+    setIsPermissionsOpen(false);
+    setIsLogDrawerOpen(false);
+    setIsDrawerOpen(false);
+    setAuthSession(null);
+  }, []);
+
+  const handleBargeInRef = useRef<(() => void) | null>(null);
+
   // Full-duplex Barge-In Interruption
   const handleBargeIn = useCallback(() => {
     pendingAutoSpeakRef.current = null;
@@ -190,6 +330,7 @@ export default function App() {
     setPlayingAudioId(null);
     setStatus('IDLE');
   }, []);
+  handleBargeInRef.current = handleBargeIn;
 
   const fallbackWebSpeech = useCallback(
     (msgId: string, text: string) => {
@@ -385,13 +526,6 @@ export default function App() {
     }
   }, []);
 
-  const fetchPendingDrafts = useCallback(async () => {
-    const res = await safeFetchJson<{ drafts: PendingEmailDraft[] }>('/api/email/pending');
-    if (res.ok && res.data) {
-      setPendingDrafts(res.data.drafts || []);
-    }
-  }, []);
-
   const fetchPredictiveIntent = useCallback(async () => {
     const res = await safeFetchJson<{ status: string; intent: PredictiveIntent | null }>(
       '/api/predictive/intent'
@@ -433,7 +567,6 @@ export default function App() {
 
     fetchMemory();
     fetchTelemetry();
-    fetchPendingDrafts();
     fetchPredictiveIntent();
     fetchSkills();
 
@@ -478,7 +611,6 @@ export default function App() {
     fetchMemory,
     fetchTelemetry,
     fetchWeather,
-    fetchPendingDrafts,
     fetchPredictiveIntent,
     fetchSkills,
     playSpeech,
@@ -555,14 +687,27 @@ export default function App() {
     };
   }, []);
 
-  const handleCommanderTitleChange = useCallback(async (nextTitle: 'Sir' | 'Madam') => {
-    setCommanderTitle(nextTitle);
-    await safeFetchJson('/api/memory/preference', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ commanderTitle: nextTitle }),
-    });
-  }, []);
+  const handleCommanderTitleChange = useCallback(
+    async (nextTitle: 'Sir' | 'Madam') => {
+      setCommanderTitle(nextTitle);
+      if (authSession?.user?.id) {
+        saveUserSettings(authSession.user.id, {
+          permissions,
+          safeMode,
+          onboardingCompleted: onboardingCompletedRef.current,
+          commanderTitle: nextTitle,
+        }).catch((err) => {
+          console.error('Failed to persist commanderTitle:', err);
+        });
+      }
+      await safeFetchJson('/api/memory/preference', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ commanderTitle: nextTitle }),
+      });
+    },
+    [authSession?.user?.id, permissions, safeMode]
+  );
 
   const handleAtlasModelChange = useCallback(async (nextModel: AtlasModelId) => {
     setAtlasModel(nextModel);
@@ -582,48 +727,179 @@ export default function App() {
     });
   };
 
-  // OS Hardware Action Helper (via authenticated bridge / /api/tools/execute)
+  // Unified permission-gated & Safe Mode tool execution runner
+  const executeGuardedTool = useCallback(
+    async (
+      toolName: string,
+      args: Record<string, any> = {},
+      skipConfirmation = false
+    ): Promise<any> => {
+      const permCheck = isToolAllowedByPermissions(toolName, args, permissions);
+      if (!permCheck.allowed) {
+        const msg = `Permission "${permCheck.missingKey}" is disabled. Enable it in Permissions to allow ${toolName}.`;
+        appendExecutionLog({
+          toolName,
+          args,
+          status: 'denied',
+          source: 'safety_gate',
+          summary: msg,
+          output: { status: 'denied', permission: permCheck.missingKey },
+        });
+        setControlFeedback(msg);
+        return { status: 'denied', error: msg };
+      }
+
+      if (!skipConfirmation) {
+        const safety = evaluateActionSafety(toolName, args, safeMode);
+        if (safety.requiresConfirmation) {
+          const item: PendingConfirmationAction = {
+            id: `confirm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            toolName,
+            args,
+            reason: safety.reason,
+            severity: safety.severity,
+            permissionKey: safety.permissionKey,
+            commandPreview: safety.commandPreview,
+            requestedAt: new Date().toISOString(),
+          };
+          setPendingConfirmQueue((prev) => [...prev, item]);
+          appendExecutionLog({
+            toolName,
+            args,
+            status: 'awaiting_approval',
+            source: 'safety_gate',
+            summary: `Awaiting Safe Mode approval: ${safety.commandPreview}`,
+          });
+          return {
+            status: 'awaiting_approval',
+            message: 'Action queued for Safe Mode confirmation.',
+          };
+        }
+      }
+
+      const started = performance.now();
+      const logId = appendExecutionLog({
+        toolName,
+        args,
+        status: 'running',
+        source: desktopBridge.isNative() ? 'desktop_bridge' : 'server_tool',
+        summary: `Running ${toolName}...`,
+      });
+
+      const isBridgeDirect =
+        desktopBridge.isNative() ||
+        ['open_app', 'manage_files', 'set_system_setting', 'run_shell_command', 'get_system_stats'].includes(
+          toolName
+        );
+
+      let res: any;
+      if (desktopBridge.isNative() && isBridgeDirect) {
+        res = await desktopBridge.executeTool(toolName, args);
+      } else {
+        const serverRes = await executeViaBridge(toolName, args);
+        if (
+          serverRes?.status === 'error' &&
+          !desktopBridge.isNative() &&
+          ['open_app', 'manage_files', 'set_system_setting', 'run_shell_command', 'get_system_stats'].includes(
+            toolName
+          )
+        ) {
+          res = await desktopBridge.executeTool(toolName, args);
+        } else {
+          res = serverRes;
+        }
+      }
+
+      const durationMs = Math.round(performance.now() - started);
+      const nextStatus: ExecutionLogEntry['status'] =
+        res?.status === 'blocked'
+          ? 'blocked'
+          : res?.status === 'denied'
+          ? 'denied'
+          : res?.status === 'error'
+          ? 'error'
+          : res?.simulated || res?.status === 'simulated'
+          ? 'simulated'
+          : 'success';
+
+      updateExecutionLog(logId, {
+        status: nextStatus,
+        source:
+          res?.source === 'desktop_bridge'
+            ? 'desktop_bridge'
+            : res?.source === 'browser_simulation' || res?.simulated
+            ? 'browser_simulation'
+            : 'server_tool',
+        durationMs,
+        summary: res?.message || res?.error || res?.stdout || `${toolName} finished (${nextStatus}).`,
+        output: res,
+      });
+
+      return res;
+    },
+    [permissions, safeMode, appendExecutionLog, updateExecutionLog, executeViaBridge]
+  );
+
+  // OS Hardware Action Helper (via permissioned bridge / Safe Mode)
   const runOsAction = async (action: string, params: Record<string, any> = {}) => {
     setControlFeedback('Executing...');
-    const res = await executeViaBridge('os_control', { action, ...params });
+    const res = await executeGuardedTool('os_control', { action, ...params });
     setControlFeedback(res?.message || res?.error || `Action '${action}' completed.`);
     return res;
   };
 
-  // Email Confirmation Gate Handlers
-  const handleAuthorizeEmail = async (draft: PendingEmailDraft) => {
-    const res = await safeFetchJson<any>('/api/email/confirm', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ draftId: draft.id }),
-    });
+  const handleApproveAction = useCallback(
+    async (action: PendingConfirmationAction) => {
+      setPendingConfirmQueue((prev) => prev.filter((item) => item.id !== action.id));
+      const res = await executeGuardedTool(action.toolName, action.args, true);
+      const summary =
+        res?.stdout ||
+        res?.message ||
+        res?.error ||
+        `Approved and executed ${action.toolName}.`;
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `approved-${Date.now()}`,
+          role: 'assistant',
+          content: summary,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          commanderTitle,
+          modelUsed: desktopBridge.isNative() ? 'Desktop Bridge' : 'Safe Mode Approved',
+          toolCalls: [{ name: action.toolName, args: action.args, result: res }],
+        },
+      ]);
+      if (action.toolName === 'get_system_stats' && res?.data?.cpu) {
+        setSystemSpecs(res.data);
+      }
+    },
+    [executeGuardedTool, commanderTitle]
+  );
 
-    await fetchPendingDrafts();
-    await fetchPredictiveIntent();
-
-    const msg: Message = {
-      id: `mail-ok-${Date.now()}`,
-      role: 'assistant',
-      content: res.data?.message || `Email to ${draft.to} authorized and dispatched, ${commanderTitle}.`,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      commanderTitle,
-      modelUsed: 'Email Safety Gate',
-    };
-    setMessages((prev) => [...prev, msg]);
-    if (!isAudioMutedRef.current) {
-      playSpeech(msg.id, msg.content);
-    }
-  };
-
-  const handleCancelEmail = async (draftId: string) => {
-    await safeFetchJson('/api/email/cancel', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ draftId }),
-    });
-    await fetchPendingDrafts();
-    await fetchPredictiveIntent();
-  };
+  const handleDenyAction = useCallback(
+    (action: PendingConfirmationAction) => {
+      setPendingConfirmQueue((prev) => prev.filter((item) => item.id !== action.id));
+      appendExecutionLog({
+        toolName: action.toolName,
+        args: action.args,
+        status: 'denied',
+        source: 'safety_gate',
+        summary: `User denied action: ${action.commandPreview}`,
+      });
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `denied-${Date.now()}`,
+          role: 'assistant',
+          content: `Action "${action.toolName}" denied and cancelled, ${commanderTitle}.`,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          commanderTitle,
+          modelUsed: 'Safe Mode Gate',
+        },
+      ]);
+    },
+    [appendExecutionLog, commanderTitle]
+  );
 
   // Screen Vision helpers
   const captureFrameFromVideo = useCallback((): string | null => {
@@ -872,19 +1148,6 @@ export default function App() {
       return;
     }
 
-    if (pendingDrafts.length > 0) {
-      if (lower === 'confirm send' || lower === 'confirm email' || lower === 'authorize send') {
-        setInputDirective('');
-        await handleAuthorizeEmail(pendingDrafts[0]);
-        return;
-      }
-      if (lower === 'cancel send' || lower === 'cancel email') {
-        setInputDirective('');
-        await handleCancelEmail(pendingDrafts[0].id);
-        return;
-      }
-    }
-
     if (
       anticipatedIntent &&
       ['proceed', 'go ahead', 'do it', 'execute anticipated action', 'approve'].includes(lower)
@@ -932,6 +1195,8 @@ export default function App() {
           commanderTitle,
           atlasModel,
           screenFrame: activeFrame,
+          permissions,
+          safeMode,
         }),
       });
 
@@ -961,14 +1226,47 @@ export default function App() {
         setStatus('IDLE');
       }
 
+      if (Array.isArray(data?.pendingConfirmations) && data.pendingConfirmations.length > 0) {
+        setPendingConfirmQueue((prev) => [...prev, ...data.pendingConfirmations]);
+      }
+
       if (data?.toolCalls) {
         for (const tc of data.toolCalls) {
-          if (tc.name === 'get_system_specs' && tc.result?.cpu) {
+          const tcStatus: ExecutionLogEntry['status'] =
+            tc.result?.status === 'awaiting_approval'
+              ? 'awaiting_approval'
+              : tc.result?.status === 'denied'
+              ? 'denied'
+              : tc.result?.status === 'blocked'
+              ? 'blocked'
+              : tc.result?.status === 'error'
+              ? 'error'
+              : tc.result?.simulated || tc.result?.status === 'simulated'
+              ? 'simulated'
+              : 'success';
+
+          appendExecutionLog({
+            toolName: tc.name,
+            args: tc.args || {},
+            status: tcStatus,
+            source:
+              tcStatus === 'awaiting_approval' || tcStatus === 'denied'
+                ? 'safety_gate'
+                : tcStatus === 'simulated'
+                ? 'browser_simulation'
+                : 'server_tool',
+            summary:
+              tc.result?.message ||
+              tc.result?.error ||
+              tc.result?.stdout ||
+              `Completed ${tc.name}.`,
+            output: tc.result,
+          });
+
+          if ((tc.name === 'get_system_specs' || tc.name === 'get_system_stats') && tc.result?.cpu) {
             setSystemSpecs(tc.result);
           } else if (tc.name === 'get_weather' && tc.result?.temp !== undefined) {
             setWeatherData(tc.result);
-          } else if (tc.name === 'email_assistant') {
-            fetchPendingDrafts();
           } else if (tc.name === 'skill_synthesizer') {
             fetchSkills();
           }
@@ -1000,18 +1298,14 @@ export default function App() {
   };
 
   const handleRunTerminalDirectly = async (command: string) => {
-    const res = await safeFetchJson<any>('/api/tools/execute', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        toolName: 'run_terminal_command',
-        args: { command },
-      }),
-    });
-    if (!res.ok) {
-      return { status: 'error', error: res.error || 'Terminal request failed' };
+    const res = await executeGuardedTool('run_shell_command', { command });
+    if (res?.status === 'awaiting_approval') {
+      return {
+        status: 'blocked',
+        stdout: 'Held by Safe Mode — click Approve in the confirmation modal to execute.',
+      };
     }
-    return res.data?.result;
+    return res;
   };
 
   const handleVoiceDirectiveRef = useRef(handleSendDirective);
@@ -1033,7 +1327,6 @@ export default function App() {
     return last?.content || 'Standing by.';
   }, [messages]);
 
-  const pendingAttentionCount = pendingDrafts.length;
   const hw = osCapabilities.hardwareControls;
 
   const liveEffectiveStatus: 'IDLE' | 'LISTENING' | 'COMPUTING' | 'SPEAKING' =
@@ -1520,6 +1813,35 @@ export default function App() {
               />
             </div>
 
+            <div className="bg-slate-900/70 border border-cyan-500/20 rounded-xl p-2.5 space-y-2">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-slate-200 flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>Bridge Mode</span>
+                </span>
+                <span className="text-cyan-300 text-[10px] truncate max-w-[145px]">
+                  {desktopBridge.isNative() ? 'Native' : 'Preview Sim'}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => {
+                    setIsPermissionsOnboarding(false);
+                    setIsPermissionsOpen(true);
+                  }}
+                  className="flex-1 py-1.5 px-2 rounded-lg bg-cyan-950/60 hover:bg-cyan-900/60 border border-cyan-500/30 text-cyan-200 text-[10px] cursor-pointer"
+                >
+                  Permissions &amp; Safe Mode
+                </button>
+                <button
+                  onClick={() => setIsLogDrawerOpen(true)}
+                  className="py-1.5 px-2.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 text-[10px] cursor-pointer"
+                >
+                  Logs
+                </button>
+              </div>
+            </div>
+
             <div className="grid grid-cols-2 gap-2">
               <button
                 onClick={() => setIsMemoryOpen(true)}
@@ -1541,6 +1863,23 @@ export default function App() {
       </div>
     </>
   );
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen w-full obsidian-grid-canvas flex flex-col items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-3">
+          <div className="w-8 h-8 rounded-full border-2 border-cyan-400/30 border-t-cyan-400 animate-spin" />
+          <span className="font-mono text-xs tracking-widest uppercase text-cyan-300/80">
+            Initializing Atlas...
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!authSession) {
+    return <AuthScreen onAuthenticated={(session) => setAuthSession(session)} />;
+  }
 
   return (
     <div
@@ -1613,11 +1952,6 @@ export default function App() {
                 title={isDrawerOpen ? 'Collapse Drawer' : 'Expand Workspace'}
               >
                 {isDrawerOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                {pendingAttentionCount > 0 && (
-                  <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-amber-400 text-slate-950 font-mono text-[9px] font-bold flex items-center justify-center">
-                    {pendingAttentionCount}
-                  </span>
-                )}
               </button>
             </div>
           </div>
@@ -1779,6 +2113,22 @@ export default function App() {
               </button>
 
               <button
+                onClick={() => setIsLogDrawerOpen((v) => !v)}
+                className={`relative p-2 rounded-xl glass-pill-control cursor-pointer ${
+                  isLogDrawerOpen ? 'text-cyan-200 border-cyan-400/50 bg-cyan-500/15' : 'text-slate-300 hover:text-cyan-200'
+                }`}
+                title="Execution Log Drawer"
+                aria-label="Toggle Execution Log Drawer"
+              >
+                <Activity className="w-4 h-4" />
+                {executionLogs.length > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-cyan-400 text-slate-950 font-mono text-[9px] font-bold flex items-center justify-center tabular-nums">
+                    {executionLogs.length > 99 ? '99+' : executionLogs.length}
+                  </span>
+                )}
+              </button>
+
+              <button
                 onClick={() => setIsDrawerOpen((v) => !v)}
                 className={`relative px-3.5 py-2 rounded-xl glass-pill-control text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
                   isDrawerOpen ? 'text-cyan-200 border-cyan-400/50 bg-cyan-500/15' : 'text-slate-200'
@@ -1786,12 +2136,45 @@ export default function App() {
               >
                 <Sliders className="w-3.5 h-3.5 text-cyan-300" />
                 <span>Workspace</span>
-                {pendingAttentionCount > 0 && (
-                  <span className="w-4 h-4 rounded-full bg-amber-400 text-slate-950 font-mono text-[10px] font-bold flex items-center justify-center">
-                    {pendingAttentionCount}
-                  </span>
-                )}
               </button>
+
+              {/* Logged-in Google User Avatar, Email & Sign Out */}
+              <div className="flex items-center gap-1.5 pl-2 ml-0.5 border-l border-cyan-500/15">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsPermissionsOnboarding(false);
+                    setIsPermissionsOpen(true);
+                  }}
+                  className="flex items-center gap-2 px-2 py-1 rounded-xl glass-pill-control cursor-pointer"
+                  title={`${authSession.user.displayName} (${authSession.user.email}) — Click to manage permissions`}
+                >
+                  {authSession.user.avatarUrl ? (
+                    <img
+                      src={authSession.user.avatarUrl}
+                      alt={authSession.user.displayName}
+                      referrerPolicy="no-referrer"
+                      className="w-6 h-6 rounded-lg border border-cyan-400/40 object-cover shrink-0"
+                    />
+                  ) : (
+                    <span className="w-6 h-6 rounded-lg bg-cyan-500/20 border border-cyan-400/40 text-cyan-200 font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
+                      {getUserInitials(authSession.user)}
+                    </span>
+                  )}
+                  <span className="hidden md:inline text-[11px] font-mono text-slate-300 max-w-[140px] truncate">
+                    {authSession.user.email}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSignOut()}
+                  className="p-2 rounded-xl glass-pill-control text-slate-400 hover:text-red-300 cursor-pointer"
+                  title="Sign Out"
+                  aria-label="Sign Out"
+                >
+                  <LogOut className="w-4 h-4" />
+                </button>
+              </div>
             </div>
           </header>
 
@@ -1874,8 +2257,8 @@ export default function App() {
               </p>
             </div>
 
-            {/* Contextual Proactive / Safety Gate Cards (Rendered only when triggered) */}
-            {(anticipatedIntent || pendingDrafts.length > 0 || activeAlert) && (
+            {/* Contextual Proactive Cards (Rendered only when triggered) */}
+            {(anticipatedIntent || activeAlert) && (
               <div className="mt-3 w-full max-w-xl space-y-2">
                 {anticipatedIntent && (
                   <div className="flex items-center justify-between gap-3 rounded-xl px-4 py-2.5 bg-cyan-950/45 border border-cyan-400/35 backdrop-blur-md text-xs">
@@ -1903,38 +2286,6 @@ export default function App() {
                     </div>
                   </div>
                 )}
-
-                {pendingDrafts.map((draft) => (
-                  <div
-                    key={draft.id}
-                    className="rounded-xl p-3 border border-amber-400/55 bg-amber-950/55 backdrop-blur-md text-amber-100 flex flex-wrap items-center justify-between gap-2"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Mail className="w-4 h-4 text-amber-300 shrink-0" />
-                      <div className="min-w-0 text-xs">
-                        <span className="font-semibold text-amber-200">Confirm Email: </span>
-                        <span className="text-white truncate">
-                          To {draft.to} · {draft.subject}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        onClick={() => handleAuthorizeEmail(draft)}
-                        className="px-3 py-1 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-semibold rounded-lg flex items-center gap-1 cursor-pointer"
-                      >
-                        <CheckCircle className="w-3.5 h-3.5" />
-                        <span>Send</span>
-                      </button>
-                      <button
-                        onClick={() => handleCancelEmail(draft.id)}
-                        className="px-2.5 py-1 bg-slate-900 text-red-300 border border-red-500/30 text-[11px] rounded-lg cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                ))}
 
                 {activeAlert && (
                   <div className="rounded-xl px-4 py-2.5 border border-amber-500/45 bg-amber-950/55 backdrop-blur-md text-amber-100 flex items-center justify-between gap-2 text-xs">
@@ -2177,6 +2528,35 @@ export default function App() {
           });
           if (res.ok && res.data?.memory) setMemoryState(res.data.memory);
         }}
+      />
+
+      {/* Real-Time Execution Log Drawer */}
+      <ExecutionLogDrawer
+        isOpen={isLogDrawerOpen}
+        onClose={() => setIsLogDrawerOpen(false)}
+        entries={executionLogs}
+        onClear={() => setExecutionLogs([])}
+        bridgeModeLabel={bridgeModeLabel}
+      />
+
+      {/* Permissions Onboarding & Settings Modal */}
+      <PermissionsModal
+        isOpen={isPermissionsOpen}
+        isOnboarding={isPermissionsOnboarding}
+        permissions={permissions}
+        safeMode={safeMode}
+        onChangePermissions={setPermissions}
+        onChangeSafeMode={setSafeMode}
+        onComplete={() => handleSavePermissions(permissions, safeMode, true)}
+        onClose={() => setIsPermissionsOpen(false)}
+      />
+
+      {/* Safe Mode Confirmation Gate Modal */}
+      <ConfirmActionModal
+        action={activeConfirmation}
+        isNativeBridge={desktopBridge.isNative()}
+        onApprove={(act) => void handleApproveAction(act)}
+        onDeny={handleDenyAction}
       />
     </div>
   );

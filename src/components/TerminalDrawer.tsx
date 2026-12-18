@@ -134,7 +134,7 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
           ))}
           {isRunning && (
             <div className="flex items-center space-x-2 text-cyan-400 animate-pulse">
-              <span>PS C:\Atlas&gt;</span>
+              <span>{promptPrefix}</span>
               <span>Executing directive...</span>
             </div>
           )}

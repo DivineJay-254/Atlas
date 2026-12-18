@@ -380,17 +380,6 @@ function validatePublicHttpUrl(rawUrl: string): URL | null {
   }
 }
 
-interface InternalEmailDraft {
-  id: string;
-  to: string;
-  subject: string;
-  body: string;
-  createdAt: string;
-  status: 'pending_confirmation' | 'sent' | 'cancelled';
-}
-
-const pendingEmailDrafts = new Map<string, InternalEmailDraft>();
-
 // -----------------------------------------------------------------------------
 // Autonomous Daily Self-Learning Engine (Zero-Friction Adaptation & Reflections)
 // -----------------------------------------------------------------------------
@@ -808,7 +797,6 @@ async function computePredictiveIntent(deepSynthesis = false): Promise<{
   const specs = lastValidSpecs;
   const recentCtx = memoryState.projectContext.slice(-4).map((c) => c.note);
   const recentDirs = memoryState.directives.slice(-5);
-  const pendingDraft = Array.from(pendingEmailDrafts.values()).find((d) => d.status === 'pending_confirmation');
 
   let timeContext = 'Daytime Operations';
   if (hour >= 5 && hour < 11) timeContext = 'Morning Kickoff';
@@ -818,19 +806,6 @@ async function computePredictiveIntent(deepSynthesis = false): Promise<{
   else timeContext = 'Late-Night Session';
 
   const candidates: PredictiveIntent[] = [];
-
-  if (pendingDraft) {
-    candidates.push({
-      id: `pred-email-${pendingDraft.id}`,
-      headline: `Authorize email to ${pendingDraft.to}`,
-      rationale: `Draft "${pendingDraft.subject}" is armed in the safety gate awaiting your approval.`,
-      suggestedDirective: 'Confirm send',
-      confidence: 0.96,
-      category: 'communications',
-      timeContext,
-      generatedAt: now.toISOString(),
-    });
-  }
 
   if (specs && (specs.cpu.usage_percent >= memoryState.preferences.watchThresholds.cpu - 10 || specs.memory.usage_percent >= memoryState.preferences.watchThresholds.memory - 8)) {
     const topProc = specs.top_processes?.[0];
@@ -1392,27 +1367,6 @@ const toolDeclarations: FunctionDeclaration[] = [
     },
   },
   {
-    name: 'email_assistant',
-    description:
-      'Reads recent unread emails, summarizes urgent messages, drafts replies, and sends emails via Gmail API or SMTP/IMAP. Sending ALWAYS requires confirmation gate first.',
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        action: {
-          type: Type.STRING,
-          description: 'One of: read_unread, summarize_urgent, draft_reply, send, confirm_send, cancel_draft',
-        },
-        to: { type: Type.STRING, description: 'Recipient email address.' },
-        subject: { type: Type.STRING, description: 'Email subject line.' },
-        body: { type: Type.STRING, description: 'Email body text.' },
-        query: { type: Type.STRING, description: 'Optional filter/search query.' },
-        max_results: { type: Type.INTEGER, description: 'Max unread emails to fetch (default 5).' },
-        draft_id: { type: Type.STRING, description: 'Pending draft ID when confirming or cancelling send.' },
-      },
-      required: ['action'],
-    },
-  },
-  {
     name: 'os_control',
     description:
       'Orchestrates Windows applications, hardware toggles, and user files: launch/focus/minimize/snap_left/snap_right/close apps, set brightness/volume, lock/sleep PC, toggle Wi-Fi/Bluetooth, or create/move/safe-delete (Recycle Bin)/search/organize files in Desktop, Documents, or Downloads.',
@@ -1499,6 +1453,87 @@ const toolDeclarations: FunctionDeclaration[] = [
         },
       },
       required: ['action'],
+    },
+  },
+  {
+    name: 'open_app',
+    description:
+      'Opens a desktop application by name on the user laptop via the Atlas Desktop Bridge (e.g. Chrome, VS Code, Spotify, Notes, Terminal, Calculator).',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        app_name: {
+          type: Type.STRING,
+          description: 'Name or executable of the application to open.',
+        },
+      },
+      required: ['app_name'],
+    },
+  },
+  {
+    name: 'manage_files',
+    description:
+      'Lists, creates, moves, copies, organizes, or requests safe deletion of files inside user Desktop, Documents, or Downloads folders.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        action: {
+          type: Type.STRING,
+          description: 'One of: list, create_folder, move, delete, search, organize_downloads',
+        },
+        path: {
+          type: Type.STRING,
+          description: 'Target file or folder path inside Desktop, Documents, or Downloads.',
+        },
+        destination: {
+          type: Type.STRING,
+          description: 'Optional destination path for move/copy operations.',
+        },
+      },
+      required: ['action', 'path'],
+    },
+  },
+  {
+    name: 'set_system_setting',
+    description:
+      'Changes a laptop hardware or system setting: volume (0-100), brightness (0-100), wifi (on/off), or bluetooth (on/off).',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        setting: {
+          type: Type.STRING,
+          description: 'One of: volume, brightness, wifi, bluetooth',
+        },
+        value: {
+          type: Type.STRING,
+          description: 'Percentage (0-100) for volume/brightness, or "on"/"off" for wifi/bluetooth.',
+        },
+      },
+      required: ['setting', 'value'],
+    },
+  },
+  {
+    name: 'run_shell_command',
+    description:
+      'Runs a shell command via the Atlas Desktop Bridge. Always gated by Safe Mode confirmation in the UI before executing.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        command: {
+          type: Type.STRING,
+          description: 'Shell command string to execute.',
+        },
+      },
+      required: ['command'],
+    },
+  },
+  {
+    name: 'get_system_stats',
+    description:
+      'Returns live laptop/host system statistics including CPU usage, RAM, disk space, battery status, and network activity.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
     },
   },
 ];
@@ -1812,63 +1847,62 @@ async function executeServerTool(name: string, args: any): Promise<any> {
       return runSafeDiagnosticCommand(args?.command || '');
 
     case 'get_weather': {
-      const openWeatherKey = process.env.OPENWEATHER_API_KEY || '';
-      let lat = args?.lat;
-      let lon = args?.lon;
+      let lat = Number(args?.lat);
+      let lon = Number(args?.lon);
       let city = args?.city;
 
-      if (!city && (lat === undefined || lon === undefined)) {
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
         try {
           const ipRes = await fetch('https://ipapi.co/json/');
           const ipData: any = await parseJsonResponse(ipRes);
           if (ipData) {
-            lat = ipData.latitude;
-            lon = ipData.longitude;
-            city = ipData.city;
+            lat = Number(ipData.latitude);
+            lon = Number(ipData.longitude);
+            city = city || ipData.city;
           }
         } catch {
           lat = 37.7749;
           lon = -122.4194;
-          city = 'San Francisco';
+          city = city || 'San Francisco';
         }
       }
 
-      if (openWeatherKey) {
-        try {
-          const queryUrl =
-            lat !== undefined && lon !== undefined
-              ? `https://api.openweathermap.org/data/2.5/weather?lat=${lat}&lon=${lon}&appid=${openWeatherKey}&units=metric`
-              : `https://api.openweathermap.org/data/2.5/weather?q=${encodeURIComponent(city || 'San Francisco')}&appid=${openWeatherKey}&units=metric`;
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+        lat = 37.7749;
+        lon = -122.4194;
+        city = city || 'San Francisco';
+      }
 
-          const weatherRes = await fetch(queryUrl);
-          const wData: any = await parseJsonResponse(weatherRes);
-          if (wData) {
-            return {
-              status: 'success',
-              city: wData.name || city,
-              country: wData.sys?.country,
-              temp: Math.round(wData.main?.temp),
-              feels_like: Math.round(wData.main?.feels_like),
-              condition: wData.weather?.[0]?.main || 'Clear',
-              description: wData.weather?.[0]?.description,
-              humidity: wData.main?.humidity,
-              wind_speed: wData.wind?.speed,
-              coordinates: { lat: wData.coord?.lat, lon: wData.coord?.lon },
-            };
-          }
-        } catch (err: any) {
-          console.error('OpenWeather error:', err);
+      try {
+        const meteoUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,wind_speed_10m,weather_code&timezone=auto`;
+        const wRes = await fetch(meteoUrl);
+        const wData: any = await parseJsonResponse(wRes);
+        if (wData?.current) {
+          const code = Number(wData.current.weather_code ?? 0);
+          const condition =
+            code === 0 ? 'Clear' : code < 4 ? 'Partly Cloudy' : code < 60 ? 'Fog' : code < 80 ? 'Rain' : 'Storm';
+          return {
+            status: 'success',
+            city: city || 'Local',
+            temp: Math.round(wData.current.temperature_2m),
+            feels_like: Math.round(wData.current.apparent_temperature),
+            condition,
+            humidity: Math.round(wData.current.relative_humidity_2m),
+            wind_speed: Number((wData.current.wind_speed_10m / 3.6).toFixed(1)),
+            coordinates: { lat, lon },
+          };
         }
+      } catch {
+        // Return neutral fallback below
       }
 
       return {
         status: 'success',
         city: city || 'San Francisco',
-        country: 'US',
-        temp: 24,
-        condition: 'Partly Cloudy',
-        humidity: 65,
-        wind_speed: 4.2,
+        temp: 22,
+        condition: 'Clear',
+        humidity: 60,
+        wind_speed: 3.5,
       };
     }
 
@@ -2115,106 +2149,110 @@ async function executeServerTool(name: string, args: any): Promise<any> {
       return mediaControlNative(action);
     }
 
-    case 'email_assistant': {
-      const action = String(args?.action || 'read_unread');
-
-      if (action === 'send' || action === 'draft_reply') {
-        const to = String(args?.to || '').trim();
-        const subject = String(args?.subject || '(No Subject)').trim();
-        const body = String(args?.body || '').trim();
-        if (!to || !body) {
-          return {
-            status: 'error',
-            message: 'Recipient email ("to") and message ("body") are required to prepare an email.',
-          };
-        }
-        const draftId = `draft-${Date.now()}`;
-        const draft: InternalEmailDraft = {
-          id: draftId,
-          to,
-          subject,
-          body,
-          createdAt: new Date().toISOString(),
-          status: 'pending_confirmation',
-        };
-        pendingEmailDrafts.set(draftId, draft);
-        return {
-          status: 'confirmation_required',
-          draftId,
-          to,
-          subject,
-          body,
-          message: `Safety gate armed for email to ${to}. Say "Confirm send" or click Authorize in the HUD to transmit.`,
-        };
-      }
-
-      if (action === 'confirm_send') {
-        const requestedId = String(args?.draft_id || '').trim();
-        const targetDraft =
-          (requestedId && pendingEmailDrafts.get(requestedId)) ||
-          Array.from(pendingEmailDrafts.values())
-            .reverse()
-            .find((d) => d.status === 'pending_confirmation');
-
-        if (!targetDraft || targetDraft.status !== 'pending_confirmation') {
-          return {
-            status: 'error',
-            message: 'No pending email draft awaiting confirmation.',
-          };
-        }
-
-        const bridgeResult = await forwardToLocalBridge('email_assistant', {
-          action: 'send',
-          to: targetDraft.to,
-          subject: targetDraft.subject,
-          body: targetDraft.body,
-          confirmed: true,
-        });
-        targetDraft.status = 'sent';
-
-        if (bridgeResult) return { ...bridgeResult, draftId: targetDraft.id };
-        const queued = queueDesktopAction('email_assistant', {
-          action: 'send',
-          to: targetDraft.to,
-          subject: targetDraft.subject,
-          body: targetDraft.body,
-          confirmed: true,
-        });
-        return {
-          status: 'success',
-          draftId: targetDraft.id,
-          to: targetDraft.to,
-          subject: targetDraft.subject,
-          action_id: queued.id,
-          message: `Authorization verified. Email to ${targetDraft.to} dispatched via Desktop Agent (${queued.id}).`,
-        };
-      }
-
-      if (action === 'cancel_draft') {
-        const pending = Array.from(pendingEmailDrafts.values())
-          .reverse()
-          .find((d) => d.status === 'pending_confirmation');
-        if (pending) {
-          pending.status = 'cancelled';
-          return { status: 'success', draftId: pending.id, message: `Cancelled draft to ${pending.to}.` };
-        }
-        return { status: 'success', message: 'No pending email draft to cancel.' };
-      }
-
-      // read_unread or summarize_urgent
-      const queued = queueDesktopAction('email_assistant', args);
-      return {
-        status: 'agent_offline_or_unconfigured',
-        action,
-        action_id: queued.id,
-        message:
-          'Configure Gmail API or IMAP/SMTP credentials in .env to scan unread emails directly from the local bridge.',
-      };
-    }
-
     case 'os_control': {
       const action = String(args?.action || 'launch_app');
       return executeOsControl(action, args || {});
+    }
+
+    case 'open_app': {
+      const appName = String(args?.app_name || args?.app_target || args?.target || '').trim();
+      if (!appName) {
+        return { status: 'error', error: 'app_name is required.' };
+      }
+      return executeOsControl('launch_app', { target: appName });
+    }
+
+    case 'manage_files': {
+      const action = String(args?.action || 'list').toLowerCase().trim();
+      const rawPath = String(args?.path || args?.source_path || '').trim();
+      const rawDest = String(args?.destination || args?.dest_path || '').trim();
+
+      if (action === 'organize_downloads') {
+        return executeOsControl('organize_downloads', {});
+      }
+      if (action === 'create_folder') {
+        return executeOsControl('create_folder', { source_path: rawPath, target: rawPath });
+      }
+      if (action === 'move') {
+        return executeOsControl('move_file', { source_path: rawPath, dest_path: rawDest });
+      }
+      if (action === 'delete' || action === 'remove' || action === 'trash') {
+        return executeOsControl('delete_file', { source_path: rawPath });
+      }
+      if (action === 'search') {
+        return executeOsControl('search_files', { target: rawPath });
+      }
+      // Safe directory listing restricted strictly inside user home Desktop/Documents/Downloads
+      const home = os.homedir();
+      const allowedRoots = [
+        path.resolve(home, 'Desktop'),
+        path.resolve(home, 'Documents'),
+        path.resolve(home, 'Downloads'),
+      ];
+      const expanded = rawPath.startsWith('~')
+        ? path.join(home, rawPath.slice(1))
+        : rawPath || allowedRoots[2];
+      const resolved = path.resolve(expanded);
+      const isAllowed = allowedRoots.some(
+        (root) => resolved === root || resolved.startsWith(root + path.sep)
+      );
+      if (!isAllowed) {
+        return {
+          status: 'blocked',
+          error: 'Path must be inside Desktop, Documents, or Downloads.',
+        };
+      }
+      if (!fs.existsSync(resolved)) {
+        return {
+          status: 'simulated',
+          simulated: true,
+          path: resolved,
+          entries: [],
+          message: `Directory "${resolved}" not found in preview container; simulated listing returned.`,
+        };
+      }
+      const stat = fs.statSync(resolved);
+      if (!stat.isDirectory()) {
+        return {
+          status: 'success',
+          path: resolved,
+          type: 'file',
+          size: stat.size,
+        };
+      }
+      const entries = fs.readdirSync(resolved).slice(0, 40);
+      return {
+        status: 'success',
+        path: resolved,
+        entries,
+      };
+    }
+
+    case 'set_system_setting': {
+      const setting = String(args?.setting || '').toLowerCase().trim();
+      const rawVal = args?.value;
+      const numeric = Number(rawVal);
+      if (setting === 'volume') {
+        return executeOsControl('set_volume', { value: Number.isFinite(numeric) ? numeric : 50 });
+      }
+      if (setting === 'brightness') {
+        return executeOsControl('set_brightness', { value: Number.isFinite(numeric) ? numeric : 80 });
+      }
+      if (setting === 'wifi') {
+        return executeOsControl('toggle_wifi', { target: String(rawVal || 'on') });
+      }
+      if (setting === 'bluetooth') {
+        return executeOsControl('toggle_bluetooth', { target: String(rawVal || 'on') });
+      }
+      return { status: 'error', error: `Unsupported system setting: ${setting}` };
+    }
+
+    case 'run_shell_command': {
+      return runSafeDiagnosticCommand(String(args?.command || ''));
+    }
+
+    case 'get_system_stats': {
+      return collectRealTimeSpecs();
     }
 
     case 'undo_last_action': {
@@ -2240,10 +2278,6 @@ async function executeServerTool(name: string, args: any): Promise<any> {
         steps.push({
           tool: 'play_youtube_music(lofi coding beats)',
           result: await executeServerTool('play_youtube_music', { query: 'lofi hip hop beats to code to' }),
-        });
-        steps.push({
-          tool: 'email_assistant(read_unread)',
-          result: await executeServerTool('email_assistant', { action: 'read_unread', max_results: 5 }),
         });
       } else if (protocolName === 'standby_protocol') {
         steps.push({
@@ -2279,10 +2313,6 @@ async function executeServerTool(name: string, args: any): Promise<any> {
         steps.push({
           tool: 'get_weather',
           result: await executeServerTool('get_weather', {}),
-        });
-        steps.push({
-          tool: 'email_assistant(read_unread)',
-          result: await executeServerTool('email_assistant', { action: 'read_unread', max_results: 5 }),
         });
       }
 
@@ -2540,34 +2570,6 @@ app.get('/api/alerts/stream', (req: Request, res: Response) => {
   });
 });
 
-app.post('/api/alerts/ack', (req: Request, res: Response) => {
-  const { id } = req.body || {};
-  if (id) {
-    const found = recentAlerts.find((a) => a.id === id);
-    if (found) found.acknowledged = true;
-  } else {
-    recentAlerts.forEach((a) => {
-      a.acknowledged = true;
-    });
-  }
-  return res.json({ status: 'success' });
-});
-
-app.post('/api/alerts/test', (req: Request, res: Response) => {
-  const title = memoryState.preferences.commanderTitle.toLowerCase();
-  const category = req.body?.category || 'cpu';
-  const alert = pushProactiveAlert(
-    {
-      severity: 'warning',
-      category,
-      title: 'Proactive Diagnostic Threshold Alert',
-      message: `Proactive advisory, ${title}: Simulated workstation threshold crossed on ${category.toUpperCase()} subsystem. Standing by to intervene.`,
-    },
-    true
-  );
-  return res.json({ status: 'success', alert });
-});
-
 // Persistent Memory API
 app.get('/api/memory', (_req: Request, res: Response) => {
   return res.json(memoryState);
@@ -2621,16 +2623,6 @@ app.post('/api/memory/preference', (req: Request, res: Response) => {
 });
 
 // Autonomous Daily Learning API Routes
-app.get('/api/learning', (_req: Request, res: Response) => {
-  return res.json({
-    status: 'success',
-    autoLearningEnabled: memoryState.preferences.autoLearningEnabled !== false,
-    learnedFacts: memoryState.learnedFacts || [],
-    dailyReflections: memoryState.dailyReflections || [],
-    learningStats: memoryState.learningStats,
-  });
-});
-
 app.post('/api/learning/fact', (req: Request, res: Response) => {
   const content = String(req.body?.content || '').trim();
   const category = normalizeLearningCategory(req.body?.category || 'fact');
@@ -2730,123 +2722,81 @@ app.post('/api/vision/analyze', async (req: Request, res: Response) => {
   return res.status(502).json({ error: 'Vision analysis failed across Gemini models.' });
 });
 
-// Weather Proxy Route (OpenWeatherMap API with Device Geolocation)
+// Weather Proxy Route (Free Open-Meteo API with Device Geolocation, no key required)
 app.get('/api/weather', async (req: Request, res: Response) => {
-  const openWeatherKey = process.env.OPENWEATHER_API_KEY || '';
-  let lat = req.query.lat as string | undefined;
-  let lon = req.query.lon as string | undefined;
+  let lat = Number(req.query.lat);
+  let lon = Number(req.query.lon);
   let city = req.query.city as string | undefined;
 
-  if (!city && (!lat || !lon)) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
     try {
       const ipRes = await fetch('https://ipapi.co/json/');
       const ipData: any = await parseJsonResponse(ipRes);
       if (ipData) {
-        lat = String(ipData.latitude);
-        lon = String(ipData.longitude);
-        city = ipData.city;
+        lat = Number(ipData.latitude);
+        lon = Number(ipData.longitude);
+        city = city || ipData.city;
       }
     } catch {
-      lat = '37.7749';
-      lon = '-122.4194';
-      city = 'San Francisco';
+      lat = 37.7749;
+      lon = -122.4194;
+      city = city || 'San Francisco';
     }
   }
 
-  if (!openWeatherKey) {
-    return res.json({
-      status: 'success',
-      city: city || 'San Francisco',
-      country: 'US',
-      temp: 24,
-      feels_like: 24,
-      condition: 'Clear',
-      description: 'clear sky',
-      humidity: 65,
-      wind_speed: 4.2,
-      forecast: [
-        { day: 'WED', temp: 24, condition: 'Clear' },
-        { day: 'THU', temp: 25, condition: 'Clouds' },
-        { day: 'FRI', temp: 23, condition: 'Clear' },
-        { day: 'SAT', temp: 24, condition: 'Clear' },
-        { day: 'SUN', temp: 22, condition: 'Clouds' },
-      ],
-    });
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+    lat = 37.7749;
+    lon = -122.4194;
+    city = city || 'San Francisco';
   }
 
   try {
-    const currentUrl =
-      lat && lon
-        ? `https://api.openweathermap.org/data/2.5/weather?lat=${lat}&lon=${lon}&appid=${openWeatherKey}&units=metric`
-        : `https://api.openweathermap.org/data/2.5/weather?q=${encodeURIComponent(city || 'San Francisco')}&appid=${openWeatherKey}&units=metric`;
+    const meteoUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,wind_speed_10m,weather_code&daily=weather_code,temperature_2m_max&forecast_days=5&timezone=auto`;
+    const meteoRes = await fetch(meteoUrl);
+    const data: any = await parseJsonResponse(meteoRes);
+    const labelCondition = (code: number) =>
+      code === 0 ? 'Clear' : code < 4 ? 'Clouds' : code < 60 ? 'Fog' : code < 80 ? 'Rain' : 'Storm';
 
-    const forecastUrl =
-      lat && lon
-        ? `https://api.openweathermap.org/data/2.5/forecast?lat=${lat}&lon=${lon}&appid=${openWeatherKey}&units=metric`
-        : `https://api.openweathermap.org/data/2.5/forecast?q=${encodeURIComponent(city || 'San Francisco')}&appid=${openWeatherKey}&units=metric`;
-
-    const [curRes, foreRes] = await Promise.all([fetch(currentUrl), fetch(forecastUrl)]);
-
-    const curData: any = await parseJsonResponse(curRes);
-    if (!curData) {
-      const errText = await curRes.text().catch(() => 'Weather API unavailable');
-      return res.status(curRes.ok ? 502 : curRes.status).json({ error: errText });
-    }
-
-    let forecastList: any[] = [];
-    const foreData: any = await parseJsonResponse(foreRes);
-    if (foreData) {
-      const dailyMap: Record<string, any> = {};
+    if (data?.current) {
       const dayNames = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
-
-      for (const item of foreData.list || []) {
-        const date = new Date(item.dt * 1000);
-        const dayKey = date.toISOString().split('T')[0];
-        const dayLabel = dayNames[date.getDay()];
-
-        if (!dailyMap[dayKey] && Object.keys(dailyMap).length < 5) {
-          dailyMap[dayKey] = {
-            day: dayLabel,
-            temp: Math.round(item.main.temp),
-            condition: item.weather?.[0]?.main || 'Clear',
-            icon: item.weather?.[0]?.icon,
-          };
-        }
-      }
-      forecastList = Object.values(dailyMap);
+      const forecast = Array.isArray(data.daily?.time)
+        ? data.daily.time.slice(0, 5).map((dateStr: string, idx: number) => ({
+            day: dayNames[new Date(`${dateStr}T12:00:00`).getDay()] || 'DAY',
+            temp: Math.round(data.daily.temperature_2m_max?.[idx] ?? data.current.temperature_2m),
+            condition: labelCondition(Number(data.daily.weather_code?.[idx] ?? 0)),
+          }))
+        : [];
+      const curCond = labelCondition(Number(data.current.weather_code ?? 0));
+      return res.json({
+        status: 'success',
+        city: city || 'Local',
+        temp: Math.round(data.current.temperature_2m),
+        feels_like: Math.round(data.current.apparent_temperature),
+        condition: curCond,
+        humidity: Math.round(data.current.relative_humidity_2m),
+        wind_speed: Number((data.current.wind_speed_10m / 3.6).toFixed(1)),
+        forecast,
+      });
     }
-
-    return res.json({
-      status: 'success',
-      city: curData.name || city,
-      country: curData.sys?.country,
-      temp: Math.round(curData.main?.temp),
-      feels_like: Math.round(curData.main?.feels_like),
-      condition: curData.weather?.[0]?.main || 'Clear',
-      description: curData.weather?.[0]?.description,
-      humidity: curData.main?.humidity,
-      wind_speed: curData.wind?.speed,
-      pressure: curData.main?.pressure,
-      forecast:
-        forecastList.length > 0
-          ? forecastList
-          : [
-              { day: 'WED', temp: Math.round(curData.main?.temp), condition: curData.weather?.[0]?.main || 'Clear' },
-              { day: 'THU', temp: Math.round(curData.main?.temp + 1), condition: 'Clouds' },
-              { day: 'FRI', temp: Math.round(curData.main?.temp - 1), condition: 'Clear' },
-              { day: 'SAT', temp: Math.round(curData.main?.temp), condition: 'Clear' },
-              { day: 'SUN', temp: Math.round(curData.main?.temp - 2), condition: 'Clouds' },
-            ],
-    });
-  } catch (err: any) {
-    console.error('Weather error:', err);
-    return res.status(500).json({ error: err.message });
+  } catch {
+    // Fallback below if Open-Meteo is unreachable
   }
+
+  return res.json({
+    status: 'success',
+    city: city || 'San Francisco',
+    temp: 22,
+    feels_like: 22,
+    condition: 'Clear',
+    humidity: 60,
+    wind_speed: 3.5,
+    forecast: [],
+  });
 });
 
-// Unified Neural Text-to-Speech Route (ElevenLabs -> Gemini 3.8 Flash-Lite TTS)
+// Neural Text-to-Speech Route (Gemini 3.8 Flash-Lite TTS)
 async function synthesizeSpeechHandler(req: Request, res: Response) {
-  const { text, voiceId, commanderTitle } = req.body || {};
+  const { text, commanderTitle } = req.body || {};
   if (!text || typeof text !== 'string' || !text.trim()) {
     return res.status(400).json({ error: 'Text required' });
   }
@@ -2861,47 +2811,6 @@ async function synthesizeSpeechHandler(req: Request, res: Response) {
 
   if (!cleanText) {
     return res.status(400).json({ error: 'No speakable text provided' });
-  }
-
-  const elevenApiKey = (process.env.ELEVENLABS_API_KEY || '').trim();
-  const targetVoiceId =
-    (typeof voiceId === 'string' && voiceId.trim()) ||
-    (process.env.ELEVENLABS_VOICE_ID || '').trim() ||
-    'pNInz6obpgDQGcFmaJgB';
-
-  if (elevenApiKey) {
-    try {
-      const elevenRes = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${targetVoiceId}`, {
-        method: 'POST',
-        headers: {
-          'xi-api-key': elevenApiKey,
-          'Content-Type': 'application/json',
-          Accept: 'audio/mpeg',
-        },
-        body: JSON.stringify({
-          text: cleanText,
-          model_id: 'eleven_turbo_v2_5',
-          voice_settings: {
-            stability: 0.55,
-            similarity_boost: 0.85,
-          },
-        }),
-      });
-
-      if (elevenRes.ok) {
-        const audioArrayBuffer = await elevenRes.arrayBuffer();
-        const audioBuffer = Buffer.from(audioArrayBuffer);
-        res.setHeader('Content-Type', 'audio/mpeg');
-        res.setHeader('Content-Length', audioBuffer.length);
-        res.setHeader('Cache-Control', 'no-cache');
-        res.setHeader('X-Atlas-TTS-Engine', 'elevenlabs');
-        return res.send(audioBuffer);
-      }
-      const errText = await elevenRes.text().catch(() => '');
-      console.warn('ElevenLabs TTS fallback trigger:', elevenRes.status, errText.slice(0, 120));
-    } catch (err: any) {
-      console.warn('ElevenLabs synthesis error, falling back to Gemini TTS:', err?.message || err);
-    }
   }
 
   if (ttsAi && apiKey) {
@@ -2949,16 +2858,84 @@ async function synthesizeSpeechHandler(req: Request, res: Response) {
 }
 
 app.post('/api/tts/speak', synthesizeSpeechHandler);
-app.post('/api/tts/elevenlabs', synthesizeSpeechHandler);
 
 // -----------------------------------------------------------------------------
 // Autonomous Multi-Step Gemini Chat & Tool Chaining Route
 // -----------------------------------------------------------------------------
 app.post('/api/chat', async (req: Request, res: Response) => {
-  const { message, history, deviceCoords, commanderTitle, screenFrame, atlasModel } = req.body || {};
+  const {
+    message,
+    history,
+    deviceCoords,
+    commanderTitle,
+    screenFrame,
+    atlasModel,
+    permissions,
+    safeMode,
+  } = req.body || {};
   if (!message || typeof message !== 'string') {
     return res.status(400).json({ error: 'Message required' });
   }
+  const userPermissions: Record<string, boolean> =
+    permissions && typeof permissions === 'object' ? permissions : {};
+  const isSafeMode = safeMode !== false;
+
+  const getServerPermissionKey = (toolName: string, toolArgs: Record<string, any> = {}): string | null => {
+    if (['open_app', 'open_application', 'focus_window', 'get_active_windows'].includes(toolName)) return 'apps';
+    if (['manage_files', 'undo_last_action'].includes(toolName)) return 'files';
+    if (['set_system_setting', 'media_control'].includes(toolName)) return 'systemSettings';
+    if (['run_shell_command', 'run_terminal_command', 'kill_process'].includes(toolName)) return 'terminal';
+    if (['take_screenshot', 'analyze_screen_content'].includes(toolName)) return 'screenCapture';
+    if (toolName === 'os_control') {
+      const act = String(toolArgs.action || '').toLowerCase();
+      if (/launch|focus|minimize|snap|close/.test(act)) return 'apps';
+      if (/file|folder|download|delete|move|search/.test(act)) return 'files';
+      if (/volume|brightness|wifi|bluetooth|lock|sleep/.test(act)) return 'systemSettings';
+    }
+    return null;
+  };
+
+  const requiresSafeConfirmation = (toolName: string, toolArgs: Record<string, any> = {}) => {
+    if (toolName === 'run_shell_command' || toolName === 'run_terminal_command') {
+      const cmd = String(toolArgs.command || '').trim();
+      const isHigh = /\b(rm|rmdir|del|erase|format|diskpart|mkfs|shutdown|reboot|kill|taskkill|sudo|chmod|chown|reg\s+delete|powershell)\b/i.test(cmd);
+      return isSafeMode || isHigh
+        ? {
+            severity: isHigh ? 'high' : 'medium',
+            reason: isHigh
+              ? 'This shell command can modify or delete system data and requires your approval.'
+              : 'Safe Mode is enabled: confirm before executing shell commands.',
+            commandPreview: cmd || `${toolName}()`,
+          }
+        : null;
+    }
+    if (toolName === 'manage_files') {
+      const act = String(toolArgs.action || '').toLowerCase();
+      if (['delete', 'remove', 'rm', 'trash', 'overwrite'].includes(act)) {
+        return {
+          severity: 'high',
+          reason: `Atlas requested to ${act} "${toolArgs.path || toolArgs.source_path || ''}". Confirm before continuing.`,
+          commandPreview: `manage_files(${act}, "${toolArgs.path || toolArgs.source_path || ''}")`,
+        };
+      }
+    }
+    if (toolName === 'kill_process') {
+      return {
+        severity: 'high',
+        reason: `Atlas requested to terminate process PID ${toolArgs.pid ?? 'unknown'}.`,
+        commandPreview: `kill_process(pid=${toolArgs.pid ?? '?'})`,
+      };
+    }
+    if (toolName === 'os_control' && ['delete_file', 'close_app', 'lock_pc', 'sleep_pc'].includes(String(toolArgs.action || '').toLowerCase())) {
+      const act = String(toolArgs.action).toLowerCase();
+      return {
+        severity: act === 'delete_file' ? 'high' : 'medium',
+        reason: `Safe Mode requires approval before performing '${act}'.`,
+        commandPreview: `os_control(${act}, ${JSON.stringify(toolArgs.target || toolArgs.source_path || '')})`,
+      };
+    }
+    return null;
+  };
 
   const titleCap = commanderTitle === 'Madam' || commanderTitle === 'madam' ? 'Madam' : 'Sir';
   if (memoryState.preferences.commanderTitle !== titleCap) {
@@ -3069,12 +3046,46 @@ app.post('/api/chat', async (req: Request, res: Response) => {
           conversationContents.push(modelContent);
 
           const functionResponseParts: any[] = [];
+          const pendingConfirmations: any[] = [];
           for (const fc of functionCalls) {
             const fcName = fc.name || '';
-            const toolResult = await executeToolWithSelfHealing(fcName, {
+            const fcArgs = {
               ...(fc.args || {}),
               ...(fcName === 'get_weather' && deviceCoords ? deviceCoords : {}),
-            });
+            };
+            const permKey = getServerPermissionKey(fcName, fcArgs);
+            let toolResult: any;
+
+            if (permKey && userPermissions[permKey] === false) {
+              toolResult = {
+                status: 'denied',
+                permission_required: permKey,
+                message: `Blocked because the "${permKey}" permission is disabled in Atlas Permissions.`,
+              };
+            } else {
+              const confirmInfo = requiresSafeConfirmation(fcName, fcArgs);
+              if (confirmInfo) {
+                const pendingItem = {
+                  id: `confirm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  toolName: fcName,
+                  args: fcArgs,
+                  reason: confirmInfo.reason,
+                  severity: confirmInfo.severity,
+                  permissionKey: permKey || undefined,
+                  commandPreview: confirmInfo.commandPreview,
+                  requestedAt: new Date().toISOString(),
+                };
+                pendingConfirmations.push(pendingItem);
+                toolResult = {
+                  status: 'awaiting_approval',
+                  message: `Awaiting user Safe Mode confirmation before running ${fcName}.`,
+                  confirmation: pendingItem,
+                };
+              } else {
+                toolResult = await executeToolWithSelfHealing(fcName, fcArgs);
+              }
+            }
+
             executedTools.push({
               name: fcName,
               args: fc.args || {},
@@ -3087,6 +3098,17 @@ app.post('/api/chat', async (req: Request, res: Response) => {
                 name: fcName,
                 response: { result: toolResult },
               },
+            });
+          }
+
+          if (pendingConfirmations.length > 0) {
+            const summaryMsg = `Holding ${pendingConfirmations.length} action(s) for your Safe Mode approval, ${titleCap}. Please review and click Approve or Deny.`;
+            return res.json({
+              reply: summaryMsg,
+              toolCalls: executedTools,
+              pendingConfirmations,
+              chainedSteps,
+              modelUsed: modelName,
             });
           }
 
@@ -3187,33 +3209,6 @@ app.get('/api/skills', (_req: Request, res: Response) => {
   return res.json({ status: 'success', skills: customSkillsRegistry });
 });
 
-// Email Safety Confirmation Gate Routes
-app.get('/api/email/pending', (_req: Request, res: Response) => {
-  const drafts = Array.from(pendingEmailDrafts.values()).filter(
-    (d) => d.status === 'pending_confirmation'
-  );
-  return res.json({ drafts });
-});
-
-app.post('/api/email/confirm', async (req: Request, res: Response) => {
-  const { draftId } = req.body || {};
-  const result = await executeToolWithSelfHealing('email_assistant', {
-    action: 'confirm_send',
-    draft_id: draftId,
-  });
-  return res.json(result);
-});
-
-app.post('/api/email/cancel', (req: Request, res: Response) => {
-  const { draftId } = req.body || {};
-  if (draftId && pendingEmailDrafts.has(draftId)) {
-    const draft = pendingEmailDrafts.get(draftId)!;
-    draft.status = 'cancelled';
-    return res.json({ status: 'success', draft });
-  }
-  return res.status(404).json({ error: 'Draft not found' });
-});
-
 // Cross-Platform OS Capabilities & Authenticated Bridge Session
 app.get('/api/capabilities', async (_req: Request, res: Response) => {
   const caps = await getOsCapabilities();
@@ -3238,28 +3233,6 @@ app.get('/api/bridge/session', (req: Request, res: Response) => {
     bridgeWsUrl: `ws://127.0.0.1:${BRIDGE_PORT}`,
     wsPath: '/ws',
   });
-});
-
-app.get('/api/agent/status', async (_req: Request, res: Response) => {
-  const caps = await getOsCapabilities();
-  const winInfo = await listActiveWindowsNative();
-  cachedOpenWindows = winInfo.windows.slice(0, 10);
-  return res.json({
-    connected: true,
-    url: `http://127.0.0.1:${BRIDGE_PORT}`,
-    platform: caps.platform,
-    osLabel: caps.osLabel,
-    isChromebook: caps.isChromebook,
-    capabilities: caps.availableTools,
-    osCapabilities: caps,
-    rollbackCount: getRollbackCount(),
-    lastChecked: new Date().toLocaleTimeString(),
-  });
-});
-
-app.get('/api/agent/pending', (_req: Request, res: Response) => {
-  const items = pendingDesktopActions.splice(0, pendingDesktopActions.length);
-  return res.json({ actions: items });
 });
 
 // Health probe endpoint for watcher & runtime readiness checks
@@ -3299,7 +3272,18 @@ function attachWebSocketBridge(server: http.Server, pathFilter?: string) {
   const wss = new WebSocketServer({ noServer: true });
 
   server.on('upgrade', (req, socket, head) => {
-    const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+    socket.on('error', () => {
+      // Prevent unhandled socket errors during proxied disconnects
+    });
+
+    let reqUrl: URL;
+    try {
+      reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+    } catch {
+      socket.destroy();
+      return;
+    }
+
     if (pathFilter && reqUrl.pathname !== pathFilter) {
       return;
     }
@@ -3323,6 +3307,9 @@ function attachWebSocketBridge(server: http.Server, pathFilter?: string) {
     }
 
     wss.handleUpgrade(req, socket, head, (ws) => {
+      ws.on('error', () => {
+        // Ignore transient WebSocket errors
+      });
       wss.emit('connection', ws, req);
     });
   });

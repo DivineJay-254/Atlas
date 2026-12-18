@@ -94,15 +94,6 @@ export interface ProactiveAlert {
   acknowledged?: boolean;
 }
 
-export interface PendingEmailDraft {
-  id: string;
-  to: string;
-  subject: string;
-  body: string;
-  createdAt: string;
-  status: 'pending_confirmation' | 'sent' | 'cancelled';
-}
-
 export interface OsHardwareControls {
   volume: boolean;
   brightness: boolean;
@@ -250,3 +241,64 @@ export interface SubAgentStatus {
   activeLabel?: string;
 }
 
+// ---------------------------------------------------------------------------
+// Multi-User Authentication (Supabase-Ready)
+// ---------------------------------------------------------------------------
+export interface AtlasUserProfile {
+  id: string;
+  email: string;
+  displayName: string;
+  avatarUrl?: string;
+  provider: 'google';
+  createdAt: string;
+  lastSignInAt: string;
+}
+
+export interface AuthSession {
+  user: AtlasUserProfile;
+  accessToken: string;
+  expiresAt: number;
+}
+
+// ---------------------------------------------------------------------------
+// Desktop Bridge, Permissions & Safety Gate
+// ---------------------------------------------------------------------------
+export type PermissionKey =
+  | 'apps'
+  | 'files'
+  | 'systemSettings'
+  | 'terminal'
+  | 'screenCapture';
+
+export type AtlasPermissions = Record<PermissionKey, boolean>;
+
+export const DEFAULT_PERMISSIONS: AtlasPermissions = {
+  apps: true,
+  files: true,
+  systemSettings: true,
+  terminal: false,
+  screenCapture: true,
+};
+
+export interface PendingConfirmationAction {
+  id: string;
+  toolName: string;
+  args: Record<string, any>;
+  reason: string;
+  severity: 'medium' | 'high';
+  permissionKey?: PermissionKey;
+  commandPreview: string;
+  requestedAt: string;
+}
+
+export interface ExecutionLogEntry {
+  id: string;
+  timestamp: string;
+  toolName: string;
+  args: Record<string, any>;
+  status: 'running' | 'success' | 'simulated' | 'blocked' | 'denied' | 'error' | 'awaiting_approval';
+  source: 'desktop_bridge' | 'browser_simulation' | 'server_tool' | 'safety_gate';
+  durationMs?: number;
+  summary: string;
+  output?: any;
+}
