@@ -197,6 +197,7 @@ export default function App() {
   const currentAudioRef = useRef<HTMLAudioElement | null>(null);
   const speechUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const speechSafetyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const speechStartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingAutoSpeakRef = useRef<{ id: string; text: string } | null>(null);
   const hasUserGestureRef = useRef(false);
   const screenVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -314,6 +315,10 @@ export default function App() {
   // Full-duplex Barge-In Interruption
   const handleBargeIn = useCallback(() => {
     pendingAutoSpeakRef.current = null;
+    if (speechStartTimerRef.current) {
+      clearTimeout(speechStartTimerRef.current);
+      speechStartTimerRef.current = null;
+    }
     if (speechSafetyTimerRef.current) {
       clearTimeout(speechSafetyTimerRef.current);
       speechSafetyTimerRef.current = null;
@@ -340,13 +345,14 @@ export default function App() {
         return;
       }
 
+      if (speechStartTimerRef.current) {
+        clearTimeout(speechStartTimerRef.current);
+        speechStartTimerRef.current = null;
+      }
       if (speechSafetyTimerRef.current) {
         clearTimeout(speechSafetyTimerRef.current);
         speechSafetyTimerRef.current = null;
       }
-
-      window.speechSynthesis.cancel();
-      window.speechSynthesis.resume();
 
       const cleanText = text
         .replace(/[*#`_]/g, '')
@@ -361,45 +367,70 @@ export default function App() {
         return;
       }
 
-      const utterance = new SpeechSynthesisUtterance(cleanText);
-      speechUtteranceRef.current = utterance;
-
-      const voices = window.speechSynthesis.getVoices();
-      const englishVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('en'));
-      if (englishVoices.length > 0) {
-        const preferredVoice =
-          commanderTitle === 'Madam'
-            ? englishVoices.find((v) => /female|zira|samantha|libby|jenny|aria|natural/i.test(v.name)) ||
-              englishVoices[0]
-            : englishVoices.find((v) => /male|daniel|ryan|guy|george|david|natural/i.test(v.name)) ||
-              englishVoices[0];
-        utterance.voice = preferredVoice;
+      const synth = window.speechSynthesis;
+      const needsCancel = synth.speaking || synth.pending;
+      if (needsCancel) {
+        synth.cancel();
       }
 
-      utterance.rate = 1.03;
-      utterance.pitch = commanderTitle === 'Madam' ? 1.06 : 0.9;
-      utterance.volume = 1;
-
-      const finalize = () => {
-        if (speechSafetyTimerRef.current) {
-          clearTimeout(speechSafetyTimerRef.current);
-          speechSafetyTimerRef.current = null;
+      const startSpeaking = () => {
+        speechStartTimerRef.current = null;
+        if (isAudioMutedRef.current) {
+          setPlayingAudioId(null);
+          setStatus('IDLE');
+          return;
         }
-        speechUtteranceRef.current = null;
-        setPlayingAudioId(null);
-        setStatus('IDLE');
+
+        synth.resume();
+        const utterance = new SpeechSynthesisUtterance(cleanText);
+        speechUtteranceRef.current = utterance;
+
+        const voices = synth.getVoices();
+        const englishVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('en'));
+        if (englishVoices.length > 0) {
+          const preferredVoice =
+            commanderTitle === 'Madam'
+              ? englishVoices.find((v) => /female|zira|samantha|libby|jenny|aria|natural/i.test(v.name)) ||
+                englishVoices[0]
+              : englishVoices.find((v) => /male|daniel|ryan|guy|george|david|natural/i.test(v.name)) ||
+                englishVoices[0];
+          utterance.voice = preferredVoice;
+        }
+
+        utterance.rate = 1.03;
+        utterance.pitch = commanderTitle === 'Madam' ? 1.06 : 0.9;
+        utterance.volume = 1;
+
+        const finalize = () => {
+          if (speechSafetyTimerRef.current) {
+            clearTimeout(speechSafetyTimerRef.current);
+            speechSafetyTimerRef.current = null;
+          }
+          speechUtteranceRef.current = null;
+          setPlayingAudioId(null);
+          setStatus('IDLE');
+        };
+
+        utterance.onend = finalize;
+        utterance.onerror = (ev) => {
+          if (ev.error === 'not-allowed') {
+            pendingAutoSpeakRef.current = { id: msgId, text };
+          }
+          finalize();
+        };
+
+        setPlayingAudioId(msgId);
+        setStatus('SPEAKING');
+        speechSafetyTimerRef.current = setTimeout(finalize, 20_000);
+        synth.speak(utterance);
       };
 
-      utterance.onend = finalize;
-      utterance.onerror = () => {
-        if (!hasUserGestureRef.current) {
-          pendingAutoSpeakRef.current = { id: msgId, text };
-        }
-        finalize();
-      };
-
-      speechSafetyTimerRef.current = setTimeout(finalize, 20_000);
-      window.speechSynthesis.speak(utterance);
+      // Chrome can silently drop speak() if called on the exact same tick as cancel()
+      if (needsCancel) {
+        speechStartTimerRef.current = setTimeout(startSpeaking, 50);
+      } else {
+        startSpeaking();
+      }
     },
     [commanderTitle]
   );
@@ -408,6 +439,10 @@ export default function App() {
     async (msgId: string, text: string) => {
       if (isAudioMutedRef.current) return;
 
+      if (speechStartTimerRef.current) {
+        clearTimeout(speechStartTimerRef.current);
+        speechStartTimerRef.current = null;
+      }
       if (speechSafetyTimerRef.current) {
         clearTimeout(speechSafetyTimerRef.current);
         speechSafetyTimerRef.current = null;
@@ -417,7 +452,7 @@ export default function App() {
         currentAudioRef.current = null;
       }
       speechUtteranceRef.current = null;
-      if ('speechSynthesis' in window) {
+      if ('speechSynthesis' in window && (window.speechSynthesis.speaking || window.speechSynthesis.pending)) {
         window.speechSynthesis.cancel();
       }
 
@@ -458,7 +493,7 @@ export default function App() {
           } catch (playErr: any) {
             URL.revokeObjectURL(audioUrl);
             currentAudioRef.current = null;
-            if (playErr?.name === 'NotAllowedError' && !hasUserGestureRef.current) {
+            if (playErr?.name === 'NotAllowedError') {
               pendingAutoSpeakRef.current = { id: msgId, text };
               setPlayingAudioId(null);
               setStatus('IDLE');
@@ -2239,12 +2274,28 @@ export default function App() {
                     ? 'Listening...'
                     : `Atlas · ${commanderTitle} (${voicePitchHz} Hz)`}
                 </span>
-                {status === 'SPEAKING' && (
+                {status === 'SPEAKING' ? (
                   <button
+                    type="button"
                     onClick={handleBargeIn}
                     className="text-amber-300 hover:text-amber-200 underline underline-offset-2 cursor-pointer"
                   >
                     Stop
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      hasUserGestureRef.current = true;
+                      if (isAudioMuted) setIsAudioMuted(false);
+                      isAudioMutedRef.current = false;
+                      void playSpeech(`replay-${Date.now()}`, latestAssistantReply);
+                    }}
+                    className="inline-flex items-center gap-1 text-cyan-300/80 hover:text-cyan-200 cursor-pointer"
+                    title="Speak latest Atlas reply"
+                  >
+                    <Volume2 className="w-3 h-3" />
+                    <span>Speak</span>
                   </button>
                 )}
               </div>

@@ -2813,43 +2813,56 @@ async function synthesizeSpeechHandler(req: Request, res: Response) {
     return res.status(400).json({ error: 'No speakable text provided' });
   }
 
-  if (ttsAi && apiKey) {
-    try {
-      const activeTitle =
-        commanderTitle === 'Madam' || commanderTitle === 'madam'
-          ? 'Madam'
-          : memoryState.preferences.commanderTitle;
-      const voiceName = activeTitle === 'Madam' ? 'Kore' : 'Charon';
+  if (!apiKey || !ttsAi) {
+    return res.status(503).json({
+      error: 'GEMINI_API_KEY is not configured; use browser speech synthesis fallback',
+    });
+  }
 
-      const ttsResponse = await ttsAi.models.generateContent({
-        model: ATLAS_TTS_MODEL,
-        contents: cleanText,
-        config: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: {
-                voiceName,
-              },
+  try {
+    const activeTitle =
+      commanderTitle === 'Madam' || commanderTitle === 'madam'
+        ? 'Madam'
+        : memoryState.preferences.commanderTitle;
+    const voiceName = activeTitle === 'Madam' ? 'Kore' : 'Charon';
+
+    const interaction = await ttsAi.interactions.create({
+      model: ATLAS_TTS_MODEL,
+      input: [
+        {
+          type: 'text',
+          text: cleanText,
+          annotations: [
+            {
+              type: 'speech_metadata',
+              style: 'Calm, crisp, confident AI co-pilot assistant',
             },
-          },
+          ],
         },
-      });
+      ],
+      response_format: { type: 'audio' },
+      generation_config: {
+        speech_config: [
+          {
+            language: 'en-US',
+            voice: voiceName,
+          },
+        ],
+      },
+      store: false,
+    });
 
-      const audioPart = ttsResponse.candidates?.[0]?.content?.parts?.find(
-        (p: any) => p?.inlineData?.data
-      );
-      if (audioPart?.inlineData?.data) {
-        const audioBuffer = Buffer.from(audioPart.inlineData.data, 'base64');
-        res.setHeader('Content-Type', audioPart.inlineData.mimeType || 'audio/wav');
-        res.setHeader('Content-Length', audioBuffer.length);
-        res.setHeader('Cache-Control', 'no-cache');
-        res.setHeader('X-Atlas-TTS-Engine', ATLAS_TTS_MODEL);
-        return res.send(audioBuffer);
-      }
-    } catch (err: any) {
-      console.warn('Gemini Neural TTS warning:', err?.status, err?.message?.slice(0, 140));
+    const audio = interaction.output_audio;
+    if (audio?.data) {
+      const audioBuffer = Buffer.from(audio.data, 'base64');
+      res.setHeader('Content-Type', audio.mime_type || 'audio/wav');
+      res.setHeader('Content-Length', audioBuffer.length);
+      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('X-Atlas-TTS-Engine', ATLAS_TTS_MODEL);
+      return res.send(audioBuffer);
     }
+  } catch (err: any) {
+    console.warn('Gemini Neural TTS warning:', err?.status, err?.message?.slice(0, 160));
   }
 
   return res.status(503).json({
@@ -3456,13 +3469,66 @@ async function startServer() {
 
   if (!useStaticProd) {
     const { createServer: createViteServer } = await import('vite');
+    const disableHmr = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: mainServer },
+        ws: disableHmr ? false : { server: mainServer },
+        hmr: !disableHmr,
       },
       appType: 'spa',
     });
+    if (disableHmr) {
+      // Vite 8 still injects /@vite/client and attempts an HMR WebSocket even when server.ws is false.
+      // Serve a compatible shim when DISABLE_HMR=true so CSS injection and import.meta.hot work without WebSocket errors.
+      app.get('/@vite/client', (_req: Request, res: Response) => {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(`const sheetsMap = new Map();
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  } else {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    style.remove();
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url, queryToInject) {
+  if (!url || (url[0] !== '.' && url[0] !== '/')) return url;
+  const pathname = url.replace(/[?#].*$/, '');
+  const { search, hash } = new URL(url, 'http://vite.dev');
+  return pathname + '?' + queryToInject + (search ? '&' + search.slice(1) : '') + (hash || '');
+}
+export class ErrorOverlay extends HTMLElement {}
+`);
+      });
+    }
     app.use(vite.middlewares);
   } else {
     app.use(express.static(distDir));
