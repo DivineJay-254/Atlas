@@ -3,10 +3,16 @@ import { motion } from 'motion/react';
 import { AlertCircle, ShieldCheck, ArrowRight } from 'lucide-react';
 import { AtlasRobotAvatar } from './AtlasRobotAvatar';
 import { authService } from '../services/authService';
+import { authConfigured, hasAccountConsent, saveAccountConsent } from '../services/accounts';
+import { t, type AtlasLanguage } from '../services/i18n';
 import type { AuthSession } from '../types';
 
 interface AuthScreenProps {
   onAuthenticated: (session: AuthSession) => void;
+  onGuestDemo?: () => void;
+  language?: AtlasLanguage;
+  onLanguageChange?: (language: AtlasLanguage) => void;
+  required?: boolean;
 }
 
 const GoogleLogo: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
@@ -30,11 +36,18 @@ const GoogleLogo: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' })
   </svg>
 );
 
-export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
+export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated, onGuestDemo, language = 'en', onLanguageChange, required = false }) => {
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [consent, setConsent] = useState(() => hasAccountConsent());
+  const configured = authConfigured();
 
   const handleGoogleSignIn = async () => {
+    if (!consent) {
+      setError(language === 'sw' ? 'Tafadhali kubali kwanza, ili Atlas iweze kuhesabu kuingia kwako.' : 'Please agree first, so Atlas can count your login.');
+      return;
+    }
+    saveAccountConsent();
     setError('');
     setIsSubmitting(true);
     try {
@@ -61,7 +74,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
         animate={{ opacity: 1, y: 0, scale: 1 }}
         transition={{ duration: 0.42, ease: [0.16, 1, 0.3, 1] }}
         className="w-full max-w-md glass-surface rounded-3xl p-7 sm:p-8 flex flex-col items-center text-center relative z-10"
+        role="main"
       >
+        {onLanguageChange && (
+          <div className="self-end flex gap-1 text-[11px] font-mono">
+            {(['en', 'sw'] as AtlasLanguage[]).map((lang) => (
+              <button key={lang} type="button" aria-pressed={language === lang} onClick={() => onLanguageChange(lang)}
+                className={`px-2 py-1 rounded-lg border cursor-pointer ${language === lang ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200' : 'border-slate-700 text-slate-400'}`}>
+                {lang === 'en' ? 'English' : 'Kiswahili'}
+              </button>
+            ))}
+          </div>
+        )}
         <AtlasRobotAvatar
           status="IDLE"
           isMicActive={false}
@@ -70,35 +94,60 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
           waveformBars={[0.2, 0.35, 0.28, 0.42, 0.3, 0.22, 0.38, 0.26]}
           compact
         />
+        <h1 className="mt-3 font-cyber text-3xl font-bold tracking-wider text-white">Atlas</h1>
+        <p className="mt-2 text-base font-semibold text-slate-100">{t(language, 'signInTitle')}</p>
+        <p className="mt-1.5 text-sm text-slate-400 max-w-sm leading-relaxed">{t(language, 'signInBody')}</p>
 
-        <h1 className="mt-3 font-cyber text-3xl font-bold tracking-wider text-white">
-          Atlas
-        </h1>
-        <p className="mt-1.5 text-sm text-slate-400 max-w-xs leading-relaxed">
-          Optional. Atlas works right away without signing in. Sign in only if you want cloud sync.
-        </p>
-
+        {!configured && (
+          <div className="mt-5 w-full flex items-start gap-2 px-3.5 py-2.5 rounded-xl bg-amber-950/50 border border-amber-500/35 text-xs text-amber-200 text-left" role="alert">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{t(language, 'authNotConfigured')}</span>
+          </div>
+        )}
         {error && (
-          <div className="mt-5 w-full flex items-start gap-2 px-3.5 py-2.5 rounded-xl bg-red-950/50 border border-red-500/35 text-xs text-red-200 text-left">
+          <div className="mt-5 w-full flex items-start gap-2 px-3.5 py-2.5 rounded-xl bg-red-950/50 border border-red-500/35 text-xs text-red-200 text-left" role="alert">
             <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
             <span>{error}</span>
           </div>
         )}
 
+        <label className="mt-5 flex items-start gap-2.5 text-left text-xs leading-relaxed text-slate-300 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={consent}
+            onChange={(e) => setConsent(e.target.checked)}
+            className="mt-0.5 w-4 h-4 accent-cyan-400 shrink-0"
+          />
+          <span>{t(language, 'consent')}</span>
+        </label>
+
         <button
           type="button"
           onClick={() => void handleGoogleSignIn()}
-          disabled={isSubmitting}
-          className="mt-6 w-full py-3 px-4 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-60 text-slate-900 font-semibold text-sm flex items-center justify-center gap-3 transition-colors cursor-pointer shadow-lg"
+          disabled={isSubmitting || !configured || !consent}
+          className="mt-5 w-full py-3 px-4 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-60 text-slate-900 font-semibold text-sm flex items-center justify-center gap-3 transition-colors cursor-pointer shadow-lg"
         >
           <GoogleLogo className="w-5 h-5 shrink-0" />
-          <span>{isSubmitting ? 'Signing in...' : 'Continue with Google'}</span>
+          <span>{isSubmitting ? 'Signing in...' : t(language, 'continueGoogle')}</span>
           {!isSubmitting && <ArrowRight className="w-4 h-4 text-slate-500 ml-auto" />}
         </button>
 
+        {onGuestDemo && (
+          <>
+            <button
+              type="button"
+              onClick={onGuestDemo}
+              className="mt-3 w-full py-2.5 px-4 rounded-xl border border-slate-600 hover:border-cyan-400/60 text-slate-200 font-medium text-sm cursor-pointer"
+            >
+              {t(language, 'guestDemo')}
+            </button>
+            <p className="mt-2 text-[11px] text-slate-500 leading-relaxed">{t(language, 'guestNote')}</p>
+          </>
+        )}
+
         <div className="mt-5 flex items-center gap-2 text-[11px] font-mono text-cyan-300/80">
           <ShieldCheck className="w-3.5 h-3.5 text-cyan-400" />
-          <span>Optional cloud sync</span>
+          <span>{required ? 'Account required for hosted Atlas' : 'Optional cloud sync'}</span>
         </div>
       </motion.div>
     </div>
