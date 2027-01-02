@@ -60,7 +60,7 @@ async function chat(req, res) {
   const original = String(req.body?.originalMessage || req.body?.message || '');
   const text = normalizeSpeech(String(req.body?.message || ''));
   const lower = text.toLowerCase();
-  const title = req.body?.commanderTitle || 'Sir';
+  const title = String(req.body?.userFirstName || '').trim().slice(0, 40);
   const history = Array.isArray(req.body?.history) ? req.body.history.slice(-10) : [];
   const contextSummary = String(req.body?.context?.summary || '').slice(0, 1000);
   const done = (payload) => send(res, {
@@ -70,7 +70,7 @@ async function chat(req, res) {
     workingStatus: { label: 'Done', elapsedMs: Date.now() - startedAt },
   });
 
-  if (/^(hi|hello|hey)\b/.test(lower)) return done({ reply: `Hey, good to see you. Just tell me what you need in your own words. I can brief you, time your focus, or run a quick demo here, and local Atlas can help on your computer too, always with your okay first.`, toolCalls: [], modelUsed: 'local-mode' });
+  if (/^(hi|hello|hey)\b/.test(lower)) { const greetings = [`Hey${title ? ` ${title}` : ''}, good to see you. What are we doing today?`, `Hey${title ? ` ${title}` : ''}, I'm glad you're here. What can I help with?`, `Hi${title ? ` ${title}` : ''}, good to see you again. What's on your mind?`]; return done({ reply: greetings[new Date().getDate() % greetings.length], toolCalls: [], modelUsed: 'local-mode' }); }
   if (/^(thank you|thanks)\b/.test(lower)) return done({ reply: `You're welcome. What's next? I'm happy to keep going.`, toolCalls: [], modelUsed: 'local-mode' });
   if (/\bwhat time\b|\btime is it\b/.test(lower)) return done({ reply: `It is ${new Date().toLocaleTimeString('en-CA', { timeZone: 'America/Halifax' })} in Halifax.`, toolCalls: [], modelUsed: 'local-mode' });
   if (/\bwhere were we\b|\bwhat were we doing\b/.test(lower)) return done({ reply: contextSummary ? `Here is where we are. ${contextSummary}` : `We are starting fresh. Tell me your goal in normal words.`, toolCalls: [], modelUsed: 'local-mode' });
@@ -97,7 +97,7 @@ async function chat(req, res) {
   try {
     const settings = req.body?.providerSettings;
     if (String(settings?.provider || '').toLowerCase() === 'cloud') {
-      const out = await cloudProxy('/api/cloud/chat', settings, { message: text, history, context: { summary: contextSummary }, commanderTitle: title });
+      const out = await cloudProxy('/api/cloud/chat', settings, { message: text, history, context: { summary: contextSummary }, userFirstName: title });
       return done({ reply: out.reply, toolCalls: [], modelUsed: out.modelUsed || 'atlas-cloud', provider: 'cloud' });
     }
     const out = await hostedProviderChat(text, title, settings, history, contextSummary);
@@ -122,7 +122,7 @@ async function cloudChat(req, res) {
   const status = hostedProviderStatus();
   if (status.selected === 'local') return send(res, { status: 'error', message: 'Atlas Cloud has no AI provider configured on the server yet.' }, 503);
   try {
-    const title = req.body?.commanderTitle === 'Madam' ? 'Madam' : 'Sir';
+    const title = String(req.body?.userFirstName || '').trim().slice(0, 40);
     const out = await hostedProviderChat(message, title);
     if (!out) return send(res, { status: 'error', message: 'Atlas Cloud has no AI provider configured on the server yet.' }, 503);
     return send(res, { status: 'success', reply: out.reply, modelUsed: `${out.provider}:${out.model}`, provider: 'cloud' });
@@ -155,7 +155,7 @@ async function cloudTts(req, res) {
   const provider = String(process.env.ATLAS_PROVIDER || '').toLowerCase();
   req.body = {
     text: req.body?.text,
-    commanderTitle: req.body?.commanderTitle,
+    userFirstName: req.body?.userFirstName,
     providerSettings: provider === 'openai' ? { provider: 'openai' } : undefined,
   };
   return ttsSpeak(req, res);
@@ -267,7 +267,7 @@ function learningSummary(req, res) {
 
 
 // /api/memory
-function memory(req, res) { send(res, { status: 'success', mode: 'vercel', preferences: { commanderTitle: 'Sir', watchThresholds: { cpu: 85, memory: 85, battery: 20 } }, learnedFacts: [], projectContext: [], directives: [], diagnostics: [], dailyReflections: [], learningStats: { streakDays: 0 } }); }
+function memory(req, res) { send(res, { status: 'success', mode: 'vercel', preferences: { userFirstName: '', watchThresholds: { cpu: 85, memory: 85, battery: 20 } }, learnedFacts: [], projectContext: [], directives: [], diagnostics: [], dailyReflections: [], learningStats: { streakDays: 0 } }); }
 
 
 // /api/predictive/intent
@@ -285,10 +285,10 @@ async function providersTest(req, res) {
   try {
     if (provider === 'local') return send(res, { status: 'success', ok: true, provider: 'local', message: 'Local mode works with no key. Voice uses your browser speech.' });
     if (provider === 'cloud') {
-      const out = await cloudProxy('/api/cloud/chat', req.body, { message: 'Reply with exactly: OK', history: [], commanderTitle: 'Sir' });
+      const out = await cloudProxy('/api/cloud/chat', req.body, { message: 'Reply with exactly: OK', history: [], userFirstName: '' });
       return send(res, { status: 'success', ok: true, provider: 'cloud', message: `Atlas Cloud works. You are signed in and no key was needed. Model: ${out.modelUsed || 'atlas-cloud'}.` });
     }
-    const out = await hostedProviderChat('Reply with exactly: OK', 'Sir', req.body);
+    const out = await hostedProviderChat('Reply with exactly: OK', '', req.body);
     if (!out) return send(res, { status: 'error', ok: false, message: 'Choose a provider first.' }, 400);
     return send(res, { status: 'success', ok: true, provider: out.provider, model: out.model, message: `${out.provider} key works, model ${out.model}. Save locally to use it. Your key stays in your browser.` });
   } catch (err) {
@@ -318,10 +318,10 @@ async function ttsSpeak(req, res) {
   if (!text) return send(res, { error: 'Text required' }, 400);
   const settings = req.body?.providerSettings || {};
   const provider = String(settings.provider || '').toLowerCase();
-  const title = req.body?.commanderTitle === 'Madam' ? 'Madam' : 'Sir';
+  const title = String(req.body?.userFirstName || '').trim().slice(0, 40);
   try {
     if (provider === 'cloud') {
-      const out = await cloudProxy('/api/cloud/tts', settings, { text, commanderTitle: title });
+      const out = await cloudProxy('/api/cloud/tts', settings, { text, userFirstName: title });
       if (out?.audio) {
         res.setHeader('Content-Type', out.contentType || 'audio/mpeg');
         res.setHeader('Cache-Control', 'no-cache');
