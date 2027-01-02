@@ -179,6 +179,15 @@ export default function App() {
   ]);
 
   const [systemSpecs, setSystemSpecs] = useState<SystemSpecs | null>(null);
+  const [hostedMode, setHostedMode] = useState(false);
+  const [browserInfo, setBrowserInfo] = useState<{
+    cores: number | null;
+    deviceMemoryGb: number | null;
+    batteryPercent: number | null;
+    charging: boolean | null;
+    online: boolean;
+    connection: string;
+  }>({ cores: null, deviceMemoryGb: null, batteryPercent: null, charging: null, online: true, connection: '' });
   const [weatherData, setWeatherData] = useState<WeatherData | null>(null);
   const [deviceCoords, setDeviceCoords] = useState<{ lat?: number; lon?: number }>({});
 
@@ -584,9 +593,55 @@ export default function App() {
   }, []);
 
   const fetchTelemetry = useCallback(async () => {
-    const res = await safeFetchJson<{ status: string; specs: SystemSpecs }>('/api/telemetry/live');
-    if (res.ok && res.data?.status === 'success' && res.data.specs) {
-      setSystemSpecs(res.data.specs);
+    const stamp = Date.now();
+    let res = await safeFetchJson<{ status: string; specs: SystemSpecs }>(
+      `/api/telemetry/live?t=${stamp}`,
+      { cache: 'no-store' }
+    );
+    if (!res.ok || !res.data?.specs?.cpu || !res.data?.specs?.memory) {
+      res = await safeFetchJson<{ status: string; specs: SystemSpecs }>(
+        `/api/system-check?t=${stamp}`,
+        { cache: 'no-store' }
+      );
+    }
+    const specs: any = res.data?.specs;
+    const nav: any = navigator;
+    let batteryPercent: number | null = null;
+    let charging: boolean | null = null;
+    try {
+      const battery = nav.getBattery ? await nav.getBattery() : null;
+      if (battery) {
+        batteryPercent = Math.round(battery.level * 100);
+        charging = Boolean(battery.charging);
+      }
+    } catch {}
+    setBrowserInfo({
+      cores: nav.hardwareConcurrency || null,
+      deviceMemoryGb: nav.deviceMemory || null,
+      batteryPercent,
+      charging,
+      online: nav.onLine,
+      connection: nav.connection?.effectiveType || '',
+    });
+    if ((res.data as any)?.hosted || (res.data as any)?.mode === 'vercel' || !specs) {
+      setHostedMode(true);
+      setSystemSpecs(null);
+      return;
+    }
+    setHostedMode(false);
+    if (res.ok && specs?.cpu && specs?.memory) {
+      setSystemSpecs({
+        ...specs,
+        cpu: {
+          ...specs.cpu,
+          usage_percent: Number(specs.cpu.usage_percent ?? specs.cpu.usagePercent ?? 0),
+        },
+        memory: {
+          total_gb: Number(specs.memory.total_gb ?? specs.memory.totalGb ?? 0),
+          used_gb: Number(specs.memory.used_gb ?? specs.memory.usedGb ?? 0),
+          usage_percent: Number(specs.memory.usage_percent ?? specs.memory.usagePercent ?? 0),
+        },
+      });
     }
   }, []);
 
@@ -618,11 +673,11 @@ export default function App() {
     fetchPredictiveIntent();
     fetchSkills();
 
-    const telemetryInterval = setInterval(fetchTelemetry, 6000);
+    const telemetryInterval = setInterval(fetchTelemetry, 3000);
     const predictiveInterval = setInterval(fetchPredictiveIntent, 30_000);
 
-    const evtSource = new EventSource('/api/alerts/stream');
-    evtSource.onmessage = (event) => {
+    const evtSource = ['localhost','127.0.0.1'].includes(window.location.hostname) ? new EventSource('/api/alerts/stream') : { close: () => {}, onmessage: null, onerror: null } as any;
+    evtSource.onmessage = (event: any) => {
       try {
         const alert: ProactiveAlert = JSON.parse(event.data);
         if (!alert || !alert.id || !alert.message) return;
@@ -1289,7 +1344,10 @@ export default function App() {
       }
 
       const data = res.data;
-      const replyText = data?.reply || `Directive processed, ${commanderTitle}.`;
+      let replyText = data?.reply || `Directive processed, ${commanderTitle}.`;
+      if (data?.mode === 'vercel' && /(system|briefing)/i.test(text)) {
+        replyText += ` Browser info: ${browserInfo.cores ?? 'unknown'} cores, device memory estimate ${browserInfo.deviceMemoryGb ?? 'unknown'} GB, battery ${browserInfo.batteryPercent ?? 'unknown'} percent${browserInfo.charging ? ', charging' : ''}, ${browserInfo.online ? 'online' : 'offline'}${browserInfo.connection ? `, connection ${browserInfo.connection}` : ''}.`;
+      }
       if (data?.focus) {
         if (data.focus.active && data.focus.endsAt) { setFocusEndsAt(Date.parse(data.focus.endsAt)); setFocusRemaining(data.focus.remainingSeconds || 0); }
         else { setFocusEndsAt(null); setFocusRemaining(0); }
@@ -1580,11 +1638,13 @@ export default function App() {
                     <span>CPU</span>
                   </span>
                   <span className="text-cyan-300 font-bold">
-                    {systemSpecs?.cpu?.usage_percent ?? '--'}%
+                    {hostedMode ? 'Local only' : `${systemSpecs?.cpu?.usage_percent ?? '--'}%`}
                   </span>
                 </div>
-                <div className="text-[10px] text-slate-400 mt-1 truncate">
-                  RAM {systemSpecs?.memory?.used_gb ?? '--'}/{systemSpecs?.memory?.total_gb ?? '--'} GB
+                <div className="text-[10px] text-slate-400 mt-1">
+                  {hostedMode
+                    ? `CPU/RAM need Atlas running locally. Browser: ${browserInfo.cores ?? '--'} cores, memory estimate ${browserInfo.deviceMemoryGb ?? '--'} GB, battery ${browserInfo.batteryPercent ?? '--'}%, ${browserInfo.online ? 'online' : 'offline'}.`
+                    : `RAM ${systemSpecs?.memory?.used_gb ?? '--'}/${systemSpecs?.memory?.total_gb ?? '--'} GB`}
                 </div>
               </div>
 
@@ -2140,13 +2200,21 @@ export default function App() {
                 <span className="text-slate-600" aria-hidden="true">·</span>
                 <span className="whitespace-nowrap">{platformLabel}</span>
                 <span className="text-slate-600" aria-hidden="true">·</span>
-                <span className="whitespace-nowrap">
-                  CPU {systemSpecs?.cpu?.usage_percent ?? '--'}%
-                </span>
-                <span className="text-slate-600" aria-hidden="true">·</span>
-                <span className="whitespace-nowrap">
-                  RAM {systemSpecs?.memory?.usage_percent ?? '--'}%
-                </span>
+                {hostedMode ? (
+                  <span className="whitespace-nowrap" title="CPU and RAM for your computer need Atlas running locally on that computer. This hosted copy cannot see your Chromebook.">
+                    CPU/RAM: local Atlas needed · {browserInfo.cores ?? '--'} cores · Memory estimate {browserInfo.deviceMemoryGb ?? '--'} GB · Battery {browserInfo.batteryPercent ?? '--'}% · {browserInfo.online ? 'Online' : 'Offline'}{browserInfo.connection ? ` · ${browserInfo.connection}` : ''}
+                  </span>
+                ) : (
+                  <>
+                    <span className="whitespace-nowrap">
+                      CPU {systemSpecs?.cpu?.usage_percent ?? '--'}%
+                    </span>
+                    <span className="text-slate-600" aria-hidden="true">·</span>
+                    <span className="whitespace-nowrap">
+                      RAM {systemSpecs?.memory?.used_gb ?? '--'}/{systemSpecs?.memory?.total_gb ?? '--'} GB ({systemSpecs?.memory?.usage_percent ?? '--'}%)
+                    </span>
+                  </>
+                )}
                 {weatherData && (
                   <>
                     <span className="text-slate-600" aria-hidden="true">·</span>
