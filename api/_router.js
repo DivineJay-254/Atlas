@@ -25,7 +25,7 @@ import { betaStoreInfo, saveBetaFeedback, saveBetaInterest } from './_beta.js';
 import { calendarList, disconnectGoogle, gmailDraft, gmailList, gmailRead, googleCallback, googleStatusFor, startGoogleConnection } from './_google.js';
 import { disconnectMicrosoft, microsoftCalendarList, microsoftCallback, microsoftStatusFor, outlookDraft, outlookList, outlookRead, startMicrosoftConnection } from './_microsoft.js';
 
-export const ATLAS_BUILD_VERSION = '2027.01.02.17';
+export const ATLAS_BUILD_VERSION = '2027.01.02.18';
 export const ATLAS_VOICE_VERSION = 3;
 
 
