@@ -45,7 +45,7 @@ export const CONNECTION_PROVIDERS: ConnectionDef[] = [
       'https://www.googleapis.com/auth/gmail.compose',
       'https://www.googleapis.com/auth/calendar.readonly',
     ],
-    setupNote: 'Create a Google Cloud OAuth web client. Add this exact redirect URI: https://atlas-blue-nine-21.vercel.app/api/connections/google/callback. Then set GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, and GOOGLE_OAUTH_REDIRECT_URI in the server environment. The secret stays on the server.',
+    setupNote: 'Create a Google Cloud OAuth web client. Add the exact redirect URI for this Atlas domain, ending in /api/connections/google/callback. Then set GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, and GOOGLE_OAUTH_REDIRECT_URI in the server environment. The secret stays on the server.',
   },
   {
     id: 'microsoft',
