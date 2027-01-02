@@ -56,6 +56,7 @@ import { PermissionsModal } from './components/PermissionsModal';
 import { ConfirmActionModal } from './components/ConfirmActionModal';
 import { ExecutionLogDrawer } from './components/ExecutionLogDrawer';
 import { useVoiceEngine } from './hooks/useVoiceEngine';
+import { loadVoices, naturalProsody, pickNaturalVoice, speechChunks } from './services/naturalSpeech';
 import { useBridgeSocket } from './hooks/useBridgeSocket';
 import {
   authService,
@@ -465,85 +466,69 @@ export default function App() {
         speechSafetyTimerRef.current = null;
       }
 
-      const cleanText = text
-        .replace(/[*#`_]/g, '')
-        .replace(/\[.*?\]/g, '')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 420);
-
-      if (!cleanText) {
+      const chunks = speechChunks(text);
+      if (!chunks.length) {
         setPlayingAudioId(null);
         setStatus('IDLE');
         return;
       }
-
       const synth = window.speechSynthesis;
       const needsCancel = synth.speaking || synth.pending;
-      if (needsCancel) {
-        synth.cancel();
-      }
+      if (needsCancel) synth.cancel();
 
-      const startSpeaking = () => {
+      const startSpeaking = async () => {
         speechStartTimerRef.current = null;
         if (isAudioMutedRef.current) {
           setPlayingAudioId(null);
           setStatus('IDLE');
           return;
         }
-
         synth.resume();
-        const utterance = new SpeechSynthesisUtterance(cleanText);
-        speechUtteranceRef.current = utterance;
-
-        const voices = synth.getVoices();
-        const englishVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('en'));
-        if (englishVoices.length > 0) {
-          const preferredVoice =
-            commanderTitle === 'Madam'
-              ? englishVoices.find((v) => /female|zira|samantha|libby|jenny|aria|natural/i.test(v.name)) ||
-                englishVoices[0]
-              : englishVoices.find((v) => /male|daniel|ryan|guy|george|david|natural/i.test(v.name)) ||
-                englishVoices[0];
-          utterance.voice = preferredVoice;
-        }
-
-        utterance.rate = 1.03;
-        utterance.pitch = commanderTitle === 'Madam' ? 1.06 : 0.9;
-        utterance.volume = 1;
-
+        const voices = await loadVoices();
+        const lang = document.documentElement.lang || 'en';
+        const voice = pickNaturalVoice(voices, lang.startsWith('sw') ? 'sw' : 'en');
+        setPlayingAudioId(msgId);
+        setStatus('SPEAKING');
         const finalize = () => {
-          if (speechSafetyTimerRef.current) {
-            clearTimeout(speechSafetyTimerRef.current);
-            speechSafetyTimerRef.current = null;
-          }
+          if (speechSafetyTimerRef.current) clearTimeout(speechSafetyTimerRef.current);
+          speechSafetyTimerRef.current = null;
           speechUtteranceRef.current = null;
           setPlayingAudioId(null);
           setStatus('IDLE');
         };
-
-        utterance.onend = finalize;
-        utterance.onerror = (ev) => {
-          if (ev.error === 'not-allowed') {
-            pendingAutoSpeakRef.current = { id: msgId, text };
-          }
-          finalize();
+        speechSafetyTimerRef.current = setTimeout(finalize, 45_000);
+        let index = 0;
+        const speakNext = () => {
+          if (isAudioMutedRef.current || index >= chunks.length) return finalize();
+          const utterance = new SpeechSynthesisUtterance(chunks[index]);
+          speechUtteranceRef.current = utterance;
+          if (voice) { utterance.voice = voice; utterance.lang = voice.lang; }
+          const prosody = naturalProsody(index, chunks.length);
+          utterance.rate = prosody.rate;
+          utterance.pitch = prosody.pitch;
+          utterance.volume = 1;
+          utterance.onend = () => {
+            index += 1;
+            if (index >= chunks.length) return finalize();
+            setTimeout(speakNext, prosody.pauseAfterMs);
+          };
+          utterance.onerror = (ev) => {
+            if (ev.error === 'not-allowed') pendingAutoSpeakRef.current = { id: msgId, text };
+            finalize();
+          };
+          synth.speak(utterance);
         };
-
-        setPlayingAudioId(msgId);
-        setStatus('SPEAKING');
-        speechSafetyTimerRef.current = setTimeout(finalize, 20_000);
-        synth.speak(utterance);
+        speakNext();
       };
 
       // Chrome can silently drop speak() if called on the exact same tick as cancel()
       if (needsCancel) {
-        speechStartTimerRef.current = setTimeout(startSpeaking, 50);
+        speechStartTimerRef.current = setTimeout(() => void startSpeaking(), 50);
       } else {
-        startSpeaking();
+        void startSpeaking();
       }
     },
-    [commanderTitle]
+    []
   );
 
   const playSpeech = useCallback(
