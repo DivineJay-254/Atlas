@@ -217,8 +217,11 @@ export function atlasGreeting(firstName = '', seed = Date.now()): string {
 }
 
 export function instantReply(understood: UnderstoodMessage, firstName = '', now = new Date()): string | null {
-  if (understood.intent === 'greeting') return atlasGreeting(firstName, now.getDate() + now.getHours());
-  if (understood.intent === 'thanks') return `You're welcome. What's next? I'm happy to keep going.`;
+  const words = understood.original.trim().split(/\s+/).filter(Boolean);
+  // Instant basics only. A greeting with a real question after it
+  // goes to the brain, so Atlas answers the person, not a script.
+  if (understood.intent === 'greeting' && words.length <= 4) return atlasGreeting(firstName, now.getDate() + now.getHours());
+  if (understood.intent === 'thanks' && words.length <= 5) return `You're welcome. What's next?`;
   if (understood.intent === 'time') return `The time is ${now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`;
   if (understood.intent === 'date') return `Today is ${now.toLocaleDateString([], { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}.`;
   return null;

@@ -155,7 +155,7 @@ function overrideBaseUrl(def: ProviderDef, override?: ProviderOverride): string 
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function fetchJson(url: string, init: RequestInit, timeoutMs = 35000): Promise<any> {
+async function fetchJson(url: string, init: RequestInit, timeoutMs = 25000): Promise<any> {
   let lastError: any = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     const controller = new AbortController();
@@ -197,10 +197,15 @@ function requireProvider(id: ProviderId, override?: ProviderOverride) {
   return { def, key, model: overrideModel(def, override), baseUrl: overrideBaseUrl(def, override).replace(/\/$/, '') };
 }
 
+function generationFor(message: string) {
+  const long = /\b(detail|detailed|explain|teach|lesson|code|write|draft|essay|plan|steps|list|compare|analy[sz]e|research|story|poem|script|debug|how do i|how does|why does|why is)\b/i.test(message);
+  return { maxTokens: long ? 900 : 360, temperature: long ? 0.72 : 0.82, topP: 0.94 };
+}
+
 function historyMessages(input: ProviderChatInput) {
-  return (input.history || []).slice(-10)
+  return (input.history || []).slice(-8)
     .filter((h) => String(h.content || '').trim())
-    .map((h) => ({ role: h.role === 'assistant' ? 'assistant' : 'user', content: String(h.content).slice(0, 2000) }));
+    .map((h) => ({ role: h.role === 'assistant' ? 'assistant' : 'user', content: String(h.content).slice(0, 900) }));
 }
 
 function openAiHeaders(def: ProviderDef, key: string) {
@@ -224,7 +229,7 @@ export async function chatWithProvider(
     const data = await fetchJson(`${baseUrl}/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model, max_tokens: 1024, system: input.system || '', messages: [...history, { role: 'user', content: input.message }] }),
+      body: JSON.stringify({ model, max_tokens: generationFor(input.message).maxTokens, temperature: generationFor(input.message).temperature, top_p: generationFor(input.message).topP, system: input.system || '', messages: [...history, { role: 'user', content: input.message }] }),
     });
     const reply = Array.isArray(data?.content)
       ? data.content.filter((part: any) => part?.type === 'text').map((part: any) => part.text).join('\n').trim()
@@ -238,7 +243,7 @@ export async function chatWithProvider(
       method: 'POST',
       headers: openAiHeaders(def, key),
       body: JSON.stringify({
-        model, max_tokens: 1024,
+        model, max_tokens: generationFor(input.message).maxTokens, temperature: generationFor(input.message).temperature, top_p: generationFor(input.message).topP,
         messages: [
           ...(input.system ? [{ role: 'system', content: input.system }] : []),
           ...history,
