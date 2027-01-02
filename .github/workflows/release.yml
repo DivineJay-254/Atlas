@@ -137,8 +137,8 @@ jobs:
             Atlas-Windows-Setup.exe \
             Atlas-macOS-arm64.dmg \
             Atlas-macOS-x64.dmg \
-            Atlas-Linux-x64.AppImage \
-            Atlas-Linux-x64.deb; do
+            Atlas-Linux-x86_64.AppImage \
+            Atlas-Linux-amd64.deb; do
             test -f "$file" || { echo "Missing $file"; exit 1; }
           done
           sha256sum Atlas-* > SHA256SUMS.txt
@@ -161,7 +161,7 @@ jobs:
           Windows: Atlas-Windows-Setup.exe
           Mac with Apple silicon: Atlas-macOS-arm64.dmg
           Mac with Intel: Atlas-macOS-x64.dmg
-          Linux: Atlas-Linux-x64.AppImage or Atlas-Linux-x64.deb
+          Linux: Atlas-Linux-x86_64.AppImage or Atlas-Linux-amd64.deb
 
           Chromebook users should use the hosted Atlas in the browser or install it as a web app.
 
