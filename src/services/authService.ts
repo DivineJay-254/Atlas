@@ -14,6 +14,7 @@ import {
 import {
   auth,
   db,
+  isFirebaseConfigured,
   googleProvider,
   handleFirestoreError,
   OperationType,
@@ -79,6 +80,7 @@ async function userToSession(user: User): Promise<AuthSession> {
 export async function loadOrCreateUserSettings(
   user: User
 ): Promise<StoredUserSettings> {
+  if (!isFirebaseConfigured || !db) return { permissions: { ...DEFAULT_PERMISSIONS }, onboardingCompleted: true, safeMode: true, commanderTitle: 'Sir' };
   const path = `users/${user.uid}`;
   const ref = doc(db, 'users', user.uid);
   const defaults: StoredUserSettings = {
@@ -133,6 +135,7 @@ export async function saveUserSettings(
   userId: string,
   next: StoredUserSettings
 ): Promise<void> {
+  if (!isFirebaseConfigured || !auth || !db) return;
   const current = auth.currentUser;
   if (!current || current.uid !== userId || !current.emailVerified) return;
 
@@ -153,21 +156,23 @@ export async function saveUserSettings(
 
 export const authService = {
   getCurrentUser(): User | null {
-    return auth.currentUser;
+    return auth?.currentUser || null;
   },
 
   async signInWithGoogle(): Promise<AuthSession> {
+    if (!isFirebaseConfigured || !auth) throw new Error('Cloud sign in is not configured. Atlas local mode is ready without it.');
     const credential = await signInWithPopup(auth, googleProvider);
     return userToSession(credential.user);
   },
 
   async signOut(): Promise<void> {
-    await firebaseSignOut(auth);
+    if (auth) await firebaseSignOut(auth);
   },
 
   onAuthStateChange(
     callback: (session: AuthSession | null, firebaseUser: User | null) => void
   ): () => void {
+    if (!isFirebaseConfigured || !auth) { callback(null, null); return () => {}; }
     return onAuthStateChanged(auth, async (user) => {
       if (!user) {
         callback(null, null);
