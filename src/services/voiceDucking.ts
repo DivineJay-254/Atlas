@@ -39,7 +39,7 @@ export interface DuckingDecision {
   action: DuckingAction;
 }
 
-export const DUCKING_GRACE_MS = 650;
+export const DUCKING_GRACE_MS = 300;
 export const DUCKED_VOLUME = 0.22;
 export const PAUSED_VOLUME = 0.1;
 
@@ -136,14 +136,14 @@ export function nextDuckingState(
   state.quietSince = quiet ? state.quietSince ?? now : null;
 
   // Clear sustained speech: Divine is taking over. Stop Atlas.
-  if (state.strongSpeechSince !== null && now - state.strongSpeechSince >= 1800) {
+  if (state.strongSpeechSince !== null && now - state.strongSpeechSince >= 800) {
     state.phase = 'stopped';
     state.targetVolume = 0;
     return { state, action: 'stop' };
   }
 
   if (state.phase === 'normal') {
-    if (state.loudSince !== null && now - state.loudSince >= 100) {
+    if (state.loudSince !== null && now - state.loudSince >= 50) {
       state.phase = 'ducked';
       state.targetVolume = DUCKED_VOLUME;
     } else {
@@ -153,14 +153,14 @@ export function nextDuckingState(
   }
 
   if (state.phase === 'ducked') {
-    const speechPause = state.strongSpeechSince !== null && now - state.strongSpeechSince >= 700;
-    const noisePause = state.strongNoiseSince !== null && now - state.strongNoiseSince >= 1200;
+    const speechPause = state.strongSpeechSince !== null && now - state.strongSpeechSince >= 300;
+    const noisePause = state.strongNoiseSince !== null && now - state.strongNoiseSince >= 800;
     if (speechPause || noisePause) {
       state.phase = 'paused';
       state.targetVolume = PAUSED_VOLUME;
       return { state, action: 'pause' };
     }
-    if (state.quietSince !== null && now - state.quietSince >= 450) {
+    if (state.quietSince !== null && now - state.quietSince >= 300) {
       state.phase = 'normal';
       state.targetVolume = 1;
       state.loudSince = null;
@@ -173,7 +173,7 @@ export function nextDuckingState(
   }
 
   // Paused. Wait for real quiet, then resume smoothly.
-  if (state.quietSince !== null && now - state.quietSince >= 450) {
+  if (state.quietSince !== null && now - state.quietSince >= 300) {
     state.phase = 'normal';
     state.targetVolume = 1;
     state.loudSince = null;
@@ -312,7 +312,7 @@ export function startVoiceDucking(
           cleanup();
         }
       } catch { /* playback target already gone */ }
-    }, 50);
+    }, 40);
   })();
 
   return {
