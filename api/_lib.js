@@ -1,3 +1,7 @@
+export function hostedMode() {
+  return String(process.env.ATLAS_HOSTING_PLATFORM || '').trim().toLowerCase() === 'cloudflare' ? 'cloudflare' : 'vercel';
+}
+
 export function send(res, body, status = 200) {
   res.setHeader('Cache-Control', 'no-store');
   res.status(status).json(body);
@@ -38,7 +42,7 @@ export const hostedNote = "I can't see your computer's CPU or memory from this h
 export function hostedSystem() {
   return {
     status: 'success',
-    mode: 'vercel',
+    mode: hostedMode(),
     hosted: true,
     localComputer: false,
     specs: null,
@@ -90,7 +94,7 @@ export function demoResult() {
   const annotationCsv = cleanedCsv.split('\n').map((line, i) => i === 0 ? `${line},atlas_label,atlas_status` : `${line},,pending`).join('\n');
   const summary = 'Demo complete. Atlas cleaned 5 sample rows down to 4, removed 1 duplicate, found 2 data issues to review, and built a labelling queue with 4 rows. That is the same pipeline Atlas runs on real client data.';
   return {
-    status: 'success', demo: true, mode: 'vercel', sampleCsv,
+    status: 'success', demo: true, mode: hostedMode(), sampleCsv,
     rowsIn: 5, rowsOut: 4, duplicatesRemoved: 1, cleanedCsv,
     validation: { valid: false, issueCount: 2, issues: [
       { row: 4, column: 'email', issue: 'Invalid email format' },
@@ -103,7 +107,7 @@ export function demoResult() {
 }
 
 // Provider choice for the hosted copy. Keys live in server environment
-// variables only, for example in Vercel project settings. Status responses
+// variables only, for example in the hosting project settings. Status responses
 // never include key values. With nothing configured, hosted Atlas answers
 // in local mode.
 const HOSTED_PROVIDERS = {

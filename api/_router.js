@@ -1,9 +1,11 @@
-// Single hosted API router.
+// Single hosted API router for Vercel and Cloudflare Pages.
 //
 // Vercel Hobby allows at most 12 serverless functions per deployment.
 // Atlas previously shipped one file per endpoint (25 functions), which
 // fails that limit. Every hosted endpoint now lives here as a plain
-// handler, and api/[...path].js is the only function file. It passes
+// handler. On Vercel, api/[...path].js is the only function file.
+// On Cloudflare Pages, functions/api/[[path]].js adapts the same
+// router. Both pass
 // each request to routeApiRequest below, so public paths such as
 // /api/chat and /api/cloud/health keep working unchanged.
 //
@@ -12,7 +14,7 @@
 
 import {
   betaInfo, briefing, cloudAuthorized, cloudProxy, connectionStatus,
-  demoResult, focusFrom, hostedNote, hostedProviderChat,
+  demoResult, focusFrom, hostedMode, hostedNote, hostedProviderChat,
   hostedProviderStatus, hostedProviderVision, hostedSkills, hostedSystem,
   normalizeSpeech, send,
 } from './_lib.js';
@@ -29,7 +31,7 @@ function alerts(req, res) { send(res, { alerts: [] }); }
 
 // /api/atlas/skills
 function atlasSkills(req, res) {
-  send(res, { status: 'success', mode: 'vercel', skills: hostedSkills.map((name) => ({ name })), note: 'Skills marked local Atlas need Atlas running on your computer. This hosted copy cannot control your desktop.' });
+  send(res, { status: 'success', mode: hostedMode(), skills: hostedSkills.map((name) => ({ name })), note: 'Skills marked local Atlas need Atlas running on your computer. This hosted copy cannot control your desktop.' });
 }
 
 
@@ -49,7 +51,7 @@ function betaInterest(req, res) {
 // /api/briefing/morning
 function morningBriefing(req, res) {
   const message = briefing();
-  send(res, { status: 'success', mode: 'vercel', hosted: true, localComputer: false, briefing: message, message, specs: null, note: hostedNote, focus: { active: false, remainingSeconds: 0 } });
+  send(res, { status: 'success', mode: hostedMode(), hosted: true, localComputer: false, briefing: message, message, specs: null, note: hostedNote, focus: { active: false, remainingSeconds: 0 } });
 }
 
 
@@ -80,16 +82,16 @@ async function chat(req, res) {
   }
   if (/(run (the )?demo|demo mode)/.test(lower)) { const demo = demoResult(); return done({ reply: demo.summary, demo, toolCalls: [], modelUsed: 'local-mode' }); }
   if (/(what can you do|your skills|list (your )?skills)/.test(lower)) return done({ reply: `Here is what I can do: ${hostedSkills.join(', ')}. Talk in normal words. Say run demo to watch a full task.`, skills: hostedSkills, toolCalls: [], modelUsed: 'local-mode' });
-  if (/(make a plan|plan to|run the plan)/.test(lower)) return done({ reply: `Planning with approval gates runs in local Atlas. This hosted copy cannot see your screen or control your computer. Run Atlas locally, then tell me your goal in normal words.`, mode: 'vercel', localComputer: false, toolCalls: [], modelUsed: 'local-mode' });
-  if (/(system| cpu| ram|memory)/.test(lower)) return done({ reply: `System check. ${hostedNote} Your browser can still show core count, device memory estimate, battery if available, and online status in the header.`, mode: 'vercel', localComputer: false, specs: null, toolCalls: [], modelUsed: 'local-mode' });
-  if (lower.includes('briefing')) return done({ reply: briefing(), mode: 'vercel', specs: null, toolCalls: [], modelUsed: 'local-mode' });
+  if (/(make a plan|plan to|run the plan)/.test(lower)) return done({ reply: `Planning with approval gates runs in local Atlas. This hosted copy cannot see your screen or control your computer. Run Atlas locally, then tell me your goal in normal words.`, mode: hostedMode(), localComputer: false, toolCalls: [], modelUsed: 'local-mode' });
+  if (/(system| cpu| ram|memory)/.test(lower)) return done({ reply: `System check. ${hostedNote} Your browser can still show core count, device memory estimate, battery if available, and online status in the header.`, mode: hostedMode(), localComputer: false, specs: null, toolCalls: [], modelUsed: 'local-mode' });
+  if (lower.includes('briefing')) return done({ reply: briefing(), mode: hostedMode(), specs: null, toolCalls: [], modelUsed: 'local-mode' });
   if (lower.includes('focus') || lower.includes('work protocol')) {
     const stop = lower.includes('stop');
     const minutes = Number(lower.match(/(\d{1,3})\s*(min|minute)/)?.[1] || 25);
     const focus = focusFrom(stop ? { action: 'stop' } : { durationMinutes: minutes });
     return done({ reply: stop ? `Okay, focus timer stopped.` : `Okay, focus time. I've set ${focus.durationMinutes} minutes for you.`, focus, toolCalls: [], modelUsed: 'local-mode' });
   }
-  if (/(computer control|control status|emergency stop|organize|preview.*downloads|data tools)/.test(lower)) return done({ reply: `For that part, Atlas needs to be running right on your computer. From this hosted copy I can't see your screen or move your mouse. Run Atlas locally on Windows, macOS, or full Linux, and I can help hands on, with your okay at each step.`, mode: 'vercel', localComputer: false, toolCalls: [], modelUsed: 'local-mode' });
+  if (/(computer control|control status|emergency stop|organize|preview.*downloads|data tools)/.test(lower)) return done({ reply: `For that part, Atlas needs to be running right on your computer. From this hosted copy I can't see your screen or move your mouse. Run Atlas locally on Windows, macOS, or full Linux, and I can help hands on, with your okay at each step.`, mode: hostedMode(), localComputer: false, toolCalls: [], modelUsed: 'local-mode' });
   if (/(vision|camera|screen)/.test(lower)) return done({ reply: `I'm ready to look. Tap Computer Vision, allow your camera or screen, then tap Analyze and I'll tell you what I see.`, toolCalls: [], modelUsed: 'local-mode' });
 
   if (/(email|gmail|inbox|calendar|schedule|appointment)/.test(lower)) return done({ reply: `I can help with that once Google is connected. Open Settings, then Email and calendar, and tap Connect Google. I can read your Gmail and Calendar and create drafts for your review. I never send mail or change events without your approval.`, toolCalls: [], modelUsed: 'local-mode' });
@@ -137,7 +139,7 @@ function cloudHealth(req, res) {
   const provider = hostedProviderStatus();
   const cloudTokenConfigured = Boolean(String(process.env.ATLAS_CLOUD_TOKEN || '').trim());
   send(res, {
-    status: 'ok', service: 'atlas-cloud', mode: 'vercel',
+    status: 'ok', service: 'atlas-cloud', mode: hostedMode(),
     provider: provider.selected, providerLabel: provider.selectedLabel,
     providerConfigured: provider.configured, model: provider.model,
     cloudTokenConfigured,
@@ -229,7 +231,7 @@ function demoRun(req, res) { send(res, demoResult()); }
 // /api/focus
 function focus(req, res) {
   const focus = req.method === 'POST' ? focusFrom(req.body || {}) : focusFrom({ action: 'status' });
-  send(res, { status: 'success', mode: 'vercel', focus, message: focus.active ? `Focus timer started for ${focus.durationMinutes} minutes.` : 'Focus timer stopped.' });
+  send(res, { status: 'success', mode: hostedMode(), focus, message: focus.active ? `Focus timer started for ${focus.durationMinutes} minutes.` : 'Focus timer stopped.' });
 }
 
 
@@ -237,7 +239,7 @@ function focus(req, res) {
 function health(req, res) {
   const provider = hostedProviderStatus();
   send(res, {
-    status: 'ok', mode: 'vercel', hosted: true, localComputer: false,
+    status: 'ok', mode: hostedMode(), hosted: true, localComputer: false,
     provider: provider.selected,
     cloudReady: provider.selected !== 'local' && provider.configured && Boolean(String(process.env.ATLAS_CLOUD_TOKEN || '').trim()),
     version: ATLAS_BUILD_VERSION, voiceVersion: ATLAS_VOICE_VERSION,
@@ -267,7 +269,7 @@ function learningSummary(req, res) {
 
 
 // /api/memory
-function memory(req, res) { send(res, { status: 'success', mode: 'vercel', preferences: { userFirstName: '', watchThresholds: { cpu: 85, memory: 85, battery: 20 } }, learnedFacts: [], projectContext: [], directives: [], diagnostics: [], dailyReflections: [], learningStats: { streakDays: 0 } }); }
+function memory(req, res) { send(res, { status: 'success', mode: hostedMode(), preferences: { userFirstName: '', watchThresholds: { cpu: 85, memory: 85, battery: 20 } }, learnedFacts: [], projectContext: [], directives: [], diagnostics: [], dailyReflections: [], learningStats: { streakDays: 0 } }); }
 
 
 // /api/predictive/intent
@@ -275,7 +277,7 @@ function predictiveIntent(req, res) { send(res, { status: 'success', intent: nul
 
 
 // /api/providers
-function providers(req, res) { send(res, { status: 'success', mode: 'vercel', ...hostedProviderStatus() }); }
+function providers(req, res) { send(res, { status: 'success', mode: hostedMode(), ...hostedProviderStatus() }); }
 
 
 // /api/providers/test
@@ -381,10 +383,10 @@ async function visionAnalyze(req, res) {
       prompt: String(req.body?.prompt || 'Analyze this image or screen capture. Identify what is visible, any errors or warnings, readable text that matters, and concise recommended actions in 1-3 crisp sentences.'),
       override: req.body?.providerSettings || null,
     });
-    if (out) return send(res, { status: 'success', mode: 'vercel', analysis: out.analysis, modelUsed: `${out.provider}:${out.model}`, provider: out.provider, isNominal: false, isAlert: false, image: { width: dim?.width || null, height: dim?.height || null, sizeKb, mimeType: mime } });
+    if (out) return send(res, { status: 'success', mode: hostedMode(), analysis: out.analysis, modelUsed: `${out.provider}:${out.model}`, provider: out.provider, isNominal: false, isAlert: false, image: { width: dim?.width || null, height: dim?.height || null, sizeKb, mimeType: mime } });
   } catch { /* honest local fallback below */ }
   const analysis = `Vision capture received. ${dim ? `Image is ${dim.width} by ${dim.height} pixels. ` : ''}File size is about ${sizeKb} KB, format ${mime}. This hosted local fallback confirms capture and preview only. Naming objects or reading text needs a vision capable provider configured on the server, a bring your own key in Settings, or Atlas running locally.`;
-  send(res, { status: 'success', mode: 'vercel', analysis, modelUsed: 'local-vision', isNominal: true, isAlert: false, image: { width: dim?.width || null, height: dim?.height || null, sizeKb, mimeType: mime } });
+  send(res, { status: 'success', mode: hostedMode(), analysis, modelUsed: 'local-vision', isNominal: true, isAlert: false, image: { width: dim?.width || null, height: dim?.height || null, sizeKb, mimeType: mime } });
 }
 
 

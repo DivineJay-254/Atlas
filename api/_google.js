@@ -153,7 +153,7 @@ export async function googleStatusFor(req) {
     redirectUri: config.redirectUri,
     connected: false,
     state: config.configured ? 'ready_to_connect' : 'setup_needed',
-    setupNote: `Create a Google Cloud OAuth web client. Add this exact redirect URI: ${GOOGLE_PRODUCTION_REDIRECT_URI}. Then set GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, and GOOGLE_OAUTH_REDIRECT_URI in the server environment. The secret stays on the server.`,
+    setupNote: `Create a Google Cloud OAuth web client. Add this exact redirect URI: ${config.redirectUri}. Then set GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, and GOOGLE_OAUTH_REDIRECT_URI in the server environment. The secret stays on the server.`,
     envNames: { clientId: 'GOOGLE_OAUTH_CLIENT_ID', clientSecret: 'GOOGLE_OAUTH_CLIENT_SECRET', redirectUri: 'GOOGLE_OAUTH_REDIRECT_URI' },
     ...connectionStoreInfo(),
   };
@@ -181,8 +181,8 @@ export async function startGoogleConnection(req) {
       body: {
         status: 'setup_needed',
         provider: 'google',
-        message: `Google connection is not configured on the server yet. Add the OAuth web client with redirect URI ${GOOGLE_PRODUCTION_REDIRECT_URI}, then set GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, and GOOGLE_OAUTH_REDIRECT_URI in the server environment.`,
-        redirectUri: GOOGLE_PRODUCTION_REDIRECT_URI,
+        message: `Google connection is not configured on the server yet. Add the OAuth web client with redirect URI ${config.redirectUri}, then set GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, and GOOGLE_OAUTH_REDIRECT_URI in the server environment.`,
+        redirectUri: config.redirectUri,
       },
     };
   }
