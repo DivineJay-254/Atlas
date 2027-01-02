@@ -55,6 +55,23 @@ Developer mode is opt in and off by default, so the first run stays simple: inst
 
 That is the advantage: one assistant for everyday computer work and serious building, with control staying with the person at the keyboard.
 
+## Atlas for every career
+
+Atlas is a software engineer completely, not only a GitHub helper. In software engineer mode Atlas follows the whole job: clarify requirements, design the smallest safe change, implement in your editor with diffs shown, run lint, tests, and build in the terminal, review like a senior engineer, commit small with proper messages, push only with your exact approval, open the pull request, and verify checks and deployment before reporting. Bug fixes reproduce first, prove the root cause, and add a regression test. No shortcuts, no exceptions.
+
+The same Atlas works the daily tools of almost every career. Career modes live under **More tools** and Everyday is the simple default, so nobody has to configure anything. Pick a mode and Atlas plans with that profession's playbook:
+
+- **Software engineer:** VS Code and editors, GitHub, terminal, browser, docs.
+- **Editor and writer:** drafts, line edits that keep your voice, research with sources, publishing prep.
+- **Data worker:** cleaning, validation, labelling queues, annotation, and QA in Sheets and CSV.
+- **Office and admin:** inbox triage with draft only replies, calendar, meeting notes into owned actions.
+- **Designer:** briefs, concept directions, design review, assets, and handoff notes.
+- **Business owner:** offers, honest marketing drafts, customer follow up, orders, and money checks.
+- **Student:** lecturer style lessons, study plans, practice, quizzes, and assignment guidance.
+- **Customer support:** calm ticket resolution, draft replies, and a reusable support playbook.
+
+Atlas is tool aware across VS Code, GitHub, the browser, Docs, Sheets, email, calendar, and the terminal. It names the tool for each step and pauses for approval before anything that sends, publishes, pushes, deletes, or pays. Describe a goal in your own words and Atlas can suggest the right career mode for it.
+
 ## Quick start: download Atlas
 
 Atlas is made for people who do not want technical setup. On the hosted Atlas page, use **Get Atlas on your laptop**, or pick your computer here:
