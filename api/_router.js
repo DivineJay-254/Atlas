@@ -362,7 +362,27 @@ function learningSummary(req, res) {
 
 
 // /api/memory
-function memory(req, res) { send(res, { status: 'success', mode: hostedMode(), preferences: { userFirstName: '', watchThresholds: { cpu: 85, memory: 85, battery: 20 } }, learnedFacts: [], projectContext: [], directives: [], diagnostics: [], dailyReflections: [], learningStats: { streakDays: 0 } }); }
+// Hosted memory is honest about having no durable disk. The shape
+// matches local Atlas so the app never hits a 404 or 405 for memory
+// actions, and every write says plainly that it was not stored here.
+function hostedMemoryState() {
+  return {
+    preferences: { userFirstName: '', watchThresholds: { cpu: 85, memory: 85, battery: 20 }, autoLearningEnabled: true },
+    learnedFacts: [], projectContext: [], directives: [], diagnostics: [],
+    dailyReflections: [], learningStats: { streakDays: 0 },
+  };
+}
+function memory(req, res) {
+  const state = hostedMemoryState();
+  send(res, { status: 'success', mode: hostedMode(), hosted: true, stored: false, ...state, memory: state, note: 'Persistent memory lives in local Atlas on your computer.' });
+}
+function hostedMemoryWrite(req, res) {
+  const state = hostedMemoryState();
+  send(res, {
+    status: 'success', hosted: true, stored: false, memory: state,
+    message: 'This hosted copy has no durable memory store, so that change was not saved here. Local Atlas keeps memory on your computer.',
+  });
+}
 
 
 // /api/predictive/intent
@@ -576,6 +596,11 @@ const routes = {
   'learning/feedback': learningFeedback,
   'learning/summary': learningSummary,
   'memory': memory,
+  'memory/preference': hostedMemoryWrite,
+  'memory/context': hostedMemoryWrite,
+  'learning/consolidate': hostedMemoryWrite,
+  'learning/fact': hostedMemoryWrite,
+  'predictive/dismiss': hostedMemoryWrite,
   'predictive/intent': predictiveIntent,
   'providers': providers,
   'providers/test': providersTest,
@@ -620,7 +645,7 @@ export async function routeApiRequest(req, res) {
   applySecurityHeaders(res);
   const finish = (status, outcome) => recordAuditEvent({ route, method, status, durationMs: Date.now() - startedAt, outcome });
   try {
-    if (!['GET', 'POST', 'HEAD'].includes(method)) {
+    if (!['GET', 'POST', 'HEAD', 'DELETE'].includes(method)) {
       finish(405, 'method_not_allowed');
       return send(res, { status: 'error', message: 'That method is not allowed here.' }, 405);
     }
@@ -635,7 +660,7 @@ export async function routeApiRequest(req, res) {
       finish(429, 'rate_limited');
       return send(res, { status: 'error', message: 'Too many requests. Please wait a moment and try again.' }, 429);
     }
-    const handler = routes[route];
+    const handler = routes[route] || (/^memory\/context\/[^/]+$/.test(route) || /^learning\/fact\/[^/]+$/.test(route) ? hostedMemoryWrite : null);
     if (!handler) {
       finish(404, 'unknown_route');
       return send(res, { status: 'error', error: 'Unknown Atlas API endpoint.', path: `/api/${route}` }, 404);
