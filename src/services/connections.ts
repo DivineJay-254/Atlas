@@ -56,7 +56,7 @@ export const CONNECTION_PROVIDERS: ConnectionDef[] = [
     redirectEnv: 'MICROSOFT_OAUTH_REDIRECT_URI',
     authEndpoint: 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize',
     tokenEndpoint: 'https://login.microsoftonline.com/common/oauth2/v2.0/token',
-    scopes: ['openid', 'email', 'profile', 'offline_access', 'Mail.Read', 'Mail.ReadWrite', 'Calendars.Read'],
+    scopes: ['openid', 'email', 'profile', 'offline_access', 'User.Read', 'Mail.Read', 'Mail.ReadWrite', 'Calendars.Read'],
     setupNote: 'Register an app in Microsoft Entra, add the Atlas callback address, then set the client id and redirect address in the server environment. The secret stays on the server.',
   },
 ];
@@ -82,12 +82,12 @@ export function connectionStatus() {
         label: def.label,
         services: def.services,
         scopes: def.scopes,
-        configured: def.id !== 'microsoft' && clientIdConfigured && secretConfigured,
+        configured: clientIdConfigured && secretConfigured,
         clientIdConfigured,
         redirectConfigured,
         serverSecretConfigured: secretConfigured,
         connected: false,
-        state: def.id === 'microsoft' ? 'coming_soon' : clientIdConfigured && secretConfigured ? 'ready_to_connect' : 'setup_needed',
+        state: clientIdConfigured && secretConfigured ? 'ready_to_connect' : def.id === 'microsoft' ? 'coming_soon' : 'setup_needed',
         setupNote: def.setupNote,
         envNames: {
           clientId: def.clientIdEnv,
