@@ -18,12 +18,14 @@ import {
   hostedProviderStatus, hostedProviderVision, hostedSkills, hostedSystem,
   normalizeSpeech, send,
 } from './_lib.js';
-import { adminStats, recordAccountLogin } from './_accounts.js';
+import { accountHashId, adminStats, recordAccountLogin, verifyProviderToken } from './_accounts.js';
+import { hasCloudflareAiBinding } from './_cloudflare_ai.js';
 import { applySecurityHeaders, cleanString, isPlainObject, isValidEmail, rateLimit, recordAuditEvent } from './_security.js';
+import { betaStoreInfo, saveBetaFeedback, saveBetaInterest } from './_beta.js';
 import { calendarList, disconnectGoogle, gmailDraft, gmailList, gmailRead, googleCallback, googleStatusFor, startGoogleConnection } from './_google.js';
 
-export const ATLAS_BUILD_VERSION = '2027.01.02.2';
-export const ATLAS_VOICE_VERSION = 2;
+export const ATLAS_BUILD_VERSION = '2027.01.02.8';
+export const ATLAS_VOICE_VERSION = 3;
 
 
 // /api/alerts
@@ -41,12 +43,20 @@ function beta(req, res) { send(res, betaInfo()); }
 
 
 // /api/beta/interest
-function betaInterest(req, res) {
+async function betaInterest(req, res) {
   if (req.method !== 'POST') return send(res, { error: 'POST required' }, 405);
   const email = cleanString(req.body?.email, 254);
   if (email && !isValidEmail(email)) return send(res, { status: 'error', message: 'That email address does not look valid.' }, 400);
   if (cleanString(req.body?.name, 200).length > 120) return send(res, { status: 'error', message: 'That name is too long.' }, 400);
-  send(res, { status: 'success', hosted: true, message: 'Beta interest received in this hosted copy. Run Atlas locally to keep your beta record and feedback lessons on your computer.' });
+  const out = await saveBetaInterest({
+    name: req.body?.name, email, platform: req.body?.platform, useCase: req.body?.useCase,
+  });
+  send(res, {
+    status: 'success', hosted: true, stored: out.stored, store: betaStoreInfo(),
+    message: out.stored
+      ? 'Beta interest saved. Thank you for testing Atlas.'
+      : 'Beta interest received, but this hosted copy has no durable store yet, so it was not saved. Run Atlas locally to keep your beta record on your computer.',
+  });
 }
 
 
@@ -56,6 +66,54 @@ function morningBriefing(req, res) {
   send(res, { status: 'success', mode: hostedMode(), hosted: true, localComputer: false, briefing: message, message, specs: null, note: hostedNote, focus: { active: false, remainingSeconds: 0 } });
 }
 
+
+// Signed in Atlas Cloud brain. Cloudflare Workers AI first, then a
+// server provider such as OpenRouter if configured, then the caller
+// falls back to local mode. Guests never reach the free brain.
+async function signedInCloudChat(req, settings, message, title, history, contextSummary) {
+  const token = String(settings?.authToken || req.body?.authToken || '').trim();
+  const authReq = {
+    headers: { ...(req.headers || {}), ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: req.body || {},
+  };
+  const identity = await verifyProviderToken(authReq);
+  if (!identity.ok || identity.admin) {
+    const error = new Error('Sign in to use Atlas Cloud. Local mode still works without sign in.');
+    error.status = 401;
+    throw error;
+  }
+  const userKey = accountHashId(identity.provider, identity.subject);
+  const limitReq = { headers: { 'cf-connecting-ip': userKey } };
+  const minute = rateLimit(limitReq, 'cloud-user-minute', 20, 60_000);
+  const day = rateLimit(limitReq, 'cloud-user-day', 300, 24 * 60 * 60_000);
+  if (!minute.allowed || !day.allowed) {
+    const error = new Error('Atlas Cloud is taking a short break for your account. Please wait a moment, or use local mode.');
+    error.status = 429;
+    error.retryAfterSeconds = Math.max(minute.retryAfterSeconds, day.retryAfterSeconds);
+    throw error;
+  }
+  let cloudflareError = null;
+  if (hasCloudflareAiBinding()) {
+    try {
+      const out = await hostedProviderChat(message, title, { provider: 'cloudflare' }, history, contextSummary, { allowServerKey: true });
+      if (out) return out;
+    } catch (err) {
+      cloudflareError = err;
+    }
+  }
+  const fallbackId = ['openrouter', 'openai', 'anthropic'].find((id) => {
+    const envName = id === 'openrouter' ? 'OPENROUTER_API_KEY' : id === 'openai' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY';
+    return Boolean(String(process.env[envName] || '').trim());
+  });
+  if (fallbackId) {
+    const out = await hostedProviderChat(message, title, { provider: fallbackId }, history, contextSummary, { allowServerKey: true });
+    if (out) return { ...out, fallbackFrom: cloudflareError ? 'cloudflare' : undefined };
+  }
+  if (cloudflareError) throw cloudflareError;
+  const error = new Error('Atlas Cloud brain is not set up on this deployment yet. Add the Workers AI binding named AI in Cloudflare Pages, then redeploy. Local mode still works.');
+  error.status = 503;
+  throw error;
+}
 
 // /api/chat
 async function chat(req, res) {
@@ -102,9 +160,15 @@ async function chat(req, res) {
   let providerNote = '';
   try {
     const settings = req.body?.providerSettings;
-    if (String(settings?.provider || '').toLowerCase() === 'cloud') {
-      const out = await cloudProxy('/api/cloud/chat', settings, { message: text, history, context: { summary: contextSummary }, userFirstName: title });
-      return done({ reply: out.reply, toolCalls: [], modelUsed: out.modelUsed || 'atlas-cloud', provider: 'cloud' });
+    const wantsCloud = String(settings?.provider || '').toLowerCase() === 'cloud'
+      || (!settings && Boolean(req.body?.authToken) && hasCloudflareAiBinding());
+    if (wantsCloud) {
+      if (String(settings?.cloudUrl || '').trim()) {
+        const out = await cloudProxy('/api/cloud/chat', settings, { message: text, history, context: { summary: contextSummary }, userFirstName: title });
+        return done({ reply: out.reply, toolCalls: [], modelUsed: out.modelUsed || 'atlas-cloud', provider: 'cloud' });
+      }
+      const out = await signedInCloudChat(req, settings, text, title, history, contextSummary);
+      return done({ reply: out.reply, toolCalls: [], modelUsed: `${out.provider}:${out.model}`, provider: 'cloud' });
     }
     const out = await hostedProviderChat(text, title, settings, history, contextSummary);
     if (out) return done({ reply: out.reply, toolCalls: [], modelUsed: `${out.provider}:${out.model}`, provider: out.provider });
@@ -122,21 +186,30 @@ async function chat(req, res) {
 // /api/cloud/chat
 async function cloudChat(req, res) {
   if (req.method !== 'POST') return send(res, { error: 'POST required' }, 405);
-  if (!cloudAuthorized(req)) return send(res, { status: 'error', message: 'Atlas Cloud sign in required. This endpoint is not open to the public.' }, 401);
   const message = String(req.body?.message || '').trim().slice(0, 4000);
   if (!message) return send(res, { status: 'error', message: 'Message required.' }, 400);
-  const status = hostedProviderStatus();
-  if (status.selected === 'local') return send(res, { status: 'error', message: 'Atlas Cloud has no AI provider configured on the server yet.' }, 503);
+  const title = String(req.body?.userFirstName || '').trim().slice(0, 40);
+  const history = Array.isArray(req.body?.history) ? req.body.history.slice(-10) : [];
+  const contextSummary = String(req.body?.context?.summary || '').slice(0, 1000);
   try {
-    const title = String(req.body?.userFirstName || '').trim().slice(0, 40);
-    const out = await hostedProviderChat(message, title, null, [], '', { allowServerKey: true });
-    if (!out) return send(res, { status: 'error', message: 'Atlas Cloud has no AI provider configured on the server yet.' }, 503);
+    if (cloudAuthorized(req)) {
+      // Operator gateway path. Workers AI first, server provider fallback.
+      let out = null;
+      if (hasCloudflareAiBinding()) {
+        out = await hostedProviderChat(message, title, { provider: 'cloudflare' }, history, contextSummary, { allowServerKey: true }).catch(() => null);
+      }
+      if (!out) out = await hostedProviderChat(message, title, null, history, contextSummary, { allowServerKey: true });
+      if (!out) return send(res, { status: 'error', message: 'Atlas Cloud has no AI provider configured on the server yet.' }, 503);
+      return send(res, { status: 'success', reply: out.reply, modelUsed: `${out.provider}:${out.model}`, provider: 'cloud' });
+    }
+    const out = await signedInCloudChat(req, req.body?.providerSettings || {}, message, title, history, contextSummary);
     return send(res, { status: 'success', reply: out.reply, modelUsed: `${out.provider}:${out.model}`, provider: 'cloud' });
   } catch (err) {
-    return send(res, { status: 'error', message: String(err?.message || err) }, 502);
+    const status = Number(err?.status) || 502;
+    if (status === 429 && err?.retryAfterSeconds) res.setHeader('Retry-After', String(err.retryAfterSeconds));
+    return send(res, { status: 'error', message: String(err?.message || err) }, status);
   }
 }
-
 
 // /api/cloud/health
 function cloudHealth(req, res) {
@@ -147,8 +220,8 @@ function cloudHealth(req, res) {
     provider: provider.selected, providerLabel: provider.selectedLabel,
     providerConfigured: provider.configured, model: provider.model,
     cloudTokenConfigured,
-    readyForUsers: provider.selected !== 'local' && provider.configured && cloudTokenConfigured,
-    note: 'Users sign in and never handle a key. Put an auth gateway, rate limits, and a provider billing cap in front of Atlas Cloud.',
+    readyForUsers: hasCloudflareAiBinding() || (provider.selected !== 'local' && provider.configured && cloudTokenConfigured),
+    note: hasCloudflareAiBinding() ? 'Free Cloudflare Workers AI brain is bound for signed in users, with per user rate limits and local fallback.' : 'Users sign in and never handle a key. Add the Workers AI binding named AI, or a server provider with a billing cap.',
     timestamp: new Date().toISOString(),
   });
 }
@@ -252,9 +325,10 @@ function health(req, res) {
   send(res, {
     status: 'ok', mode: hostedMode(), hosted: true, localComputer: false,
     provider: provider.selected,
-    cloudReady: provider.selected !== 'local' && provider.configured && Boolean(String(process.env.ATLAS_CLOUD_TOKEN || '').trim()),
+    cloudReady: hasCloudflareAiBinding() || (provider.selected !== 'local' && provider.configured && Boolean(String(process.env.ATLAS_CLOUD_TOKEN || '').trim())),
     version: ATLAS_BUILD_VERSION, voiceVersion: ATLAS_VOICE_VERSION,
     connections: connectionStatus().providers.map((p) => ({ id: p.id, state: p.state })),
+    betaStore: betaStoreInfo().store,
     timestamp: new Date().toISOString(),
   });
 }
@@ -264,13 +338,20 @@ function health(req, res) {
 // Hosted copy has no durable local disk. Feedback is accepted for the
 // session response and the person is told to use local Atlas for a
 // persistent learning loop, rather than pretending it was stored.
-function learningFeedback(req, res) {
+async function learningFeedback(req, res) {
   if (req.method === 'GET') return send(res, { status: 'success', feedback: [], hosted: true, note: 'Persistent feedback lessons live in local Atlas.' });
   if (req.method !== 'POST') return send(res, { error: 'POST required' }, 405);
   const text = String(req.body?.text || '').trim().slice(0, 1000);
   if (!text) return send(res, { status: 'error', message: 'Tell Atlas what worked, what failed, or what to remember.' }, 400);
   const kind = ['idea', 'worked', 'failed', 'remember', 'rating'].includes(String(req.body?.kind || 'idea')) ? String(req.body?.kind || 'idea') : 'idea';
-  send(res, { status: 'success', hosted: true, entry: { kind, text, createdAt: new Date().toISOString() }, message: 'Feedback received. Run Atlas locally for persistent lessons that improve future answers.' });
+  const out = await saveBetaFeedback({ kind, text, context: req.body?.context, version: ATLAS_BUILD_VERSION });
+  send(res, {
+    status: 'success', hosted: true, stored: out.stored, store: betaStoreInfo(),
+    entry: { kind, createdAt: out.record.createdAt },
+    message: out.stored
+      ? 'Feedback saved for the Atlas team. Thank you.'
+      : 'Feedback received, but this hosted copy has no durable store yet, so it was not saved. Run Atlas locally for persistent lessons.',
+  });
 }
 
 
@@ -300,8 +381,12 @@ async function providersTest(req, res) {
   try {
     if (provider === 'local') return send(res, { status: 'success', ok: true, provider: 'local', message: 'Local mode works with no key. Voice uses your browser speech.' });
     if (provider === 'cloud') {
-      const out = await cloudProxy('/api/cloud/chat', req.body, { message: 'Reply with exactly: OK', history: [], userFirstName: '' });
-      return send(res, { status: 'success', ok: true, provider: 'cloud', message: `Atlas Cloud works. You are signed in and no key was needed. Model: ${out.modelUsed || 'atlas-cloud'}.` });
+      if (String(req.body?.cloudUrl || '').trim()) {
+        const out = await cloudProxy('/api/cloud/chat', req.body, { message: 'Reply with exactly: OK', history: [], userFirstName: '' });
+        return send(res, { status: 'success', ok: true, provider: 'cloud', message: `Atlas Cloud works. You are signed in and no key was needed. Model: ${out.modelUsed || 'atlas-cloud'}.` });
+      }
+      const out = await signedInCloudChat(req, req.body, 'Reply with exactly: OK', '', [], '');
+      return send(res, { status: 'success', ok: true, provider: 'cloud', message: `Atlas Cloud works. You are signed in and no key was needed. Model: ${out.provider}:${out.model}.` });
     }
     const out = await hostedProviderChat('Reply with exactly: OK', '', req.body);
     if (!out) return send(res, { status: 'error', ok: false, message: 'Choose a provider first.' }, 400);

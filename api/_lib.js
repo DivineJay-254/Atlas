@@ -1,4 +1,5 @@
 import { applySecurityHeaders, constantTimeEqual } from './_security.js';
+import { cloudflareAiChat, cloudflareAiStatus, hasCloudflareAiBinding } from './_cloudflare_ai.js';
 
 export function hostedMode() {
   return String(process.env.ATLAS_HOSTING_PLATFORM || '').trim().toLowerCase() === 'cloudflare' ? 'cloudflare' : 'vercel';
@@ -121,35 +122,50 @@ const HOSTED_PROVIDERS = {
 };
 const envOf = (name) => String(process.env[name] || '').trim();
 export function hostedProviderStatus() {
-  const aliases = { claude: 'anthropic', none: 'local', offline: 'local' };
+  const aliases = { claude: 'anthropic', none: 'local', offline: 'local', 'atlas-cloud': 'cloudflare', cloud: 'cloudflare', 'workers-ai': 'cloudflare' };
   let selected = envOf('ATLAS_PROVIDER').toLowerCase();
   selected = aliases[selected] || selected;
-  if (!selected || (!HOSTED_PROVIDERS[selected] && selected !== 'local')) {
-    selected = Object.keys(HOSTED_PROVIDERS).find((id) => HOSTED_PROVIDERS[id].keyEnv && envOf(HOSTED_PROVIDERS[id].keyEnv)) || 'local';
+  if (!selected || (!HOSTED_PROVIDERS[selected] && !['local', 'cloudflare'].includes(selected))) {
+    // Free brain first on Cloudflare when the AI binding is present.
+    // A server provider key, for example OpenRouter, stays as fallback.
+    selected = hasCloudflareAiBinding()
+      ? 'cloudflare'
+      : Object.keys(HOSTED_PROVIDERS).find((id) => HOSTED_PROVIDERS[id].keyEnv && envOf(HOSTED_PROVIDERS[id].keyEnv)) || 'local';
   }
   const def = HOSTED_PROVIDERS[selected];
+  const cloudflare = cloudflareAiStatus();
   return {
     selected,
-    selectedLabel: def ? def.label : 'Local mode (no AI provider)',
-    configured: selected === 'local' ? true : selected === 'ollama' ? true : Boolean(envOf(def.keyEnv)),
-    model: def ? envOf('ATLAS_MODEL') || envOf(def.modelEnv) || def.def : 'local-mode',
+    selectedLabel: selected === 'cloudflare' ? cloudflare.label : def ? def.label : 'Local mode (no AI provider)',
+    configured: selected === 'local' ? true : selected === 'cloudflare' ? cloudflare.configured : selected === 'ollama' ? true : Boolean(envOf(def.keyEnv)),
+    model: selected === 'cloudflare' ? cloudflare.model : def ? envOf('ATLAS_MODEL') || envOf(def.modelEnv) || def.def : 'local-mode',
     localFallback: true,
-    providersAvailable: ['OpenAI', 'Atlas Cloud', 'OpenRouter', 'Claude', 'Ollama', 'Local'],
-    note: 'Providers are OpenAI, Atlas Cloud, OpenRouter, Claude, Ollama, and local mode. Keys are read from server environment variables only. Ollama needs Atlas running on the same computer as Ollama.',
-    providers: Object.entries(HOSTED_PROVIDERS).map(([id, d]) => ({
-      id, label: d.label, selected: id === selected,
-      configured: id === 'ollama' ? selected === 'ollama' : Boolean(envOf(d.keyEnv)),
-      keyEnv: d.keyEnv, modelEnv: d.modelEnv,
-      model: envOf('ATLAS_MODEL') || envOf(d.modelEnv) || d.def,
-    })),
+    cloudflareAi: cloudflare,
+    providersAvailable: ['Atlas Cloud', 'OpenAI', 'OpenRouter', 'Claude', 'Ollama', 'Local'],
+    note: 'Atlas Cloud uses free Cloudflare Workers AI for signed in users when the AI binding is present, with OpenRouter or local mode as fallback. Other provider keys are read from server environment variables only. Ollama needs Atlas running on the same computer as Ollama.',
+    providers: [
+      { ...cloudflare, selected: selected === 'cloudflare' },
+      ...Object.entries(HOSTED_PROVIDERS).map(([id, d]) => ({
+        id, label: d.label, selected: id === selected,
+        configured: id === 'ollama' ? selected === 'ollama' : Boolean(envOf(d.keyEnv)),
+        keyEnv: d.keyEnv, modelEnv: d.modelEnv,
+        model: envOf('ATLAS_MODEL') || envOf(d.modelEnv) || d.def,
+      })),
+    ],
   };
 }
 export async function hostedProviderChat(message, title, override = null, history = [], contextSummary = '', options = {}) {
   const aliases = { claude: 'anthropic' };
   const requested = override?.provider ? (aliases[String(override.provider).toLowerCase()] || String(override.provider).toLowerCase()) : null;
   const status = hostedProviderStatus();
-  const id = requested && HOSTED_PROVIDERS[requested] ? requested : status.selected;
+  const id = requested && (HOSTED_PROVIDERS[requested] || requested === 'cloudflare') ? requested : status.selected;
   if (id === 'local') return null;
+  if (id === 'cloudflare') {
+    // The free brain is for signed in Atlas Cloud users only. The
+    // router verifies sign in and rate limits before passing this flag.
+    if (options.allowServerKey !== true) return null;
+    return cloudflareAiChat(message, title, history, contextSummary);
+  }
   const def = HOSTED_PROVIDERS[id];
   // A public request must never spend the publisher server key.
   // Server keys are used only when an already authorized Atlas
