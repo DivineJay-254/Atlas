@@ -92,6 +92,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated, onGuest
           isAwakeWindow={false}
           audioLevel={0}
           waveformBars={[0.2, 0.35, 0.28, 0.42, 0.3, 0.22, 0.38, 0.26]}
+          gesture={error ? 'concerned' : 'wave'}
           compact
         />
         <h1 className="mt-3 font-cyber text-3xl font-bold tracking-wider text-white">Atlas</h1>

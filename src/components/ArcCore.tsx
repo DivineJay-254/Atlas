@@ -4,8 +4,6 @@ import { VoiceEngineState } from '../hooks/useVoiceEngine';
 
 interface ArcCoreProps {
   status: 'IDLE' | 'LISTENING' | 'COMPUTING' | 'SPEAKING';
-  commanderTitle: 'Sir' | 'Madam';
-  onCommanderTitleChange: (title: 'Sir' | 'Madam') => void;
   onBargeIn: () => void;
   voicePitchHz: number;
   voice: VoiceEngineState;
@@ -13,8 +11,6 @@ interface ArcCoreProps {
 
 export const ArcCore: React.FC<ArcCoreProps> = ({
   status,
-  commanderTitle,
-  onCommanderTitleChange,
   onBargeIn,
   voicePitchHz,
   voice,
@@ -189,24 +185,13 @@ export const ArcCore: React.FC<ArcCoreProps> = ({
         </div>
       )}
 
-      {/* Acoustic Frequency & Gender Classification Telemetry */}
-      <div className="w-full grid grid-cols-2 gap-2 mt-1 pt-2 border-t border-slate-800 text-xs font-mono">
+      {/* Voice pitch telemetry */}
+      <div className="w-full grid grid-cols-1 gap-2 mt-1 pt-2 border-t border-slate-800 text-xs font-mono">
         <div className="bg-slate-950/50 p-2 rounded border border-slate-800 flex items-center justify-between">
           <span className="text-slate-400">PITCH (F0):</span>
           <span className="text-cyan-300 font-semibold">
             {voicePitchHz > 0 ? `${voicePitchHz} Hz` : 'Calibrated'}
           </span>
-        </div>
-        <div className="bg-slate-950/50 p-2 rounded border border-slate-800 flex items-center justify-between">
-          <span className="text-slate-400">HONORIFIC:</span>
-          <button
-            onClick={() => onCommanderTitleChange(commanderTitle === 'Sir' ? 'Madam' : 'Sir')}
-            className="text-cyan-300 hover:text-cyan-100 font-semibold underline underline-offset-2 cursor-pointer flex items-center space-x-1"
-            title="Click to toggle Sir/Madam manually"
-          >
-            <span>{commanderTitle}</span>
-            <span className="text-[10px] text-slate-400 font-normal">(auto)</span>
-          </button>
         </div>
       </div>
     </div>

@@ -2,6 +2,7 @@ import React, { useEffect, useState, useRef } from 'react';
 import { motion } from 'motion/react';
 
 export type AtlasVisualState = 'IDLE' | 'LISTENING' | 'COMPUTING' | 'SPEAKING';
+export type AtlasGesture = 'idle' | 'wave' | 'listening' | 'thinking' | 'speaking' | 'celebrate' | 'concerned' | 'waiting';
 
 interface AtlasRobotAvatarProps {
   status: 'IDLE' | 'LISTENING' | 'COMPUTING' | 'SPEAKING';
@@ -11,6 +12,8 @@ interface AtlasRobotAvatarProps {
   waveformBars: number[];
   onClick?: () => void;
   compact?: boolean;
+  gesture?: AtlasGesture;
+  reduceMotion?: boolean;
 }
 
 export const AtlasRobotAvatar: React.FC<AtlasRobotAvatarProps> = ({
@@ -21,6 +24,8 @@ export const AtlasRobotAvatar: React.FC<AtlasRobotAvatarProps> = ({
   waveformBars,
   onClick,
   compact = false,
+  gesture,
+  reduceMotion,
 }) => {
   const effectiveState: AtlasVisualState =
     status === 'SPEAKING'
@@ -31,22 +36,33 @@ export const AtlasRobotAvatar: React.FC<AtlasRobotAvatarProps> = ({
       ? 'LISTENING'
       : 'IDLE';
 
+  const [systemReduceMotion, setSystemReduceMotion] = useState(false);
+  useEffect(() => {
+    const query = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    if (!query) return;
+    const update = () => setSystemReduceMotion(query.matches);
+    update();
+    query.addEventListener?.('change', update);
+    return () => query.removeEventListener?.('change', update);
+  }, []);
+  const motionReduced = reduceMotion ?? systemReduceMotion;
+  const activeGesture: AtlasGesture = gesture || (effectiveState === 'SPEAKING' ? 'speaking' : effectiveState === 'COMPUTING' ? 'thinking' : effectiveState === 'LISTENING' ? 'listening' : 'idle');
   const [isBlinking, setIsBlinking] = useState(false);
   const [gaze, setGaze] = useState({ x: 0, y: 0 });
   const [speechPhase, setSpeechPhase] = useState(0);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (effectiveState !== 'SPEAKING') return;
+    if (effectiveState !== 'SPEAKING' || motionReduced) return;
     const timer = setInterval(() => {
       setSpeechPhase((p) => p + 0.55);
     }, 85);
     return () => clearInterval(timer);
-  }, [effectiveState]);
+  }, [effectiveState, motionReduced]);
 
   // Natural periodic eye blink
   useEffect(() => {
-    if (effectiveState === 'COMPUTING') {
+    if (effectiveState === 'COMPUTING' || motionReduced) {
       setIsBlinking(false);
       return;
     }
@@ -70,11 +86,11 @@ export const AtlasRobotAvatar: React.FC<AtlasRobotAvatarProps> = ({
       clearTimeout(timeoutId);
       clearTimeout(blinkResetId);
     };
-  }, [effectiveState]);
+  }, [effectiveState, motionReduced]);
 
   // Subtle pointer-tracking head/eye parallax
   useEffect(() => {
-    if (compact) return;
+    if (compact || motionReduced) return;
     const handleMouseMove = (e: MouseEvent) => {
       if (!containerRef.current) return;
       const rect = containerRef.current.getBoundingClientRect();
@@ -86,19 +102,18 @@ export const AtlasRobotAvatar: React.FC<AtlasRobotAvatarProps> = ({
     };
     window.addEventListener('mousemove', handleMouseMove, { passive: true });
     return () => window.removeEventListener('mousemove', handleMouseMove);
-  }, [compact]);
+  }, [compact, motionReduced]);
 
-  const headTiltDeg =
-    effectiveState === 'LISTENING'
-      ? -3.5 + gaze.x * 3
-      : effectiveState === 'COMPUTING'
-      ? 3.8
-      : effectiveState === 'SPEAKING'
-      ? gaze.x * 2.5
-      : gaze.x * 4;
-
-  const eyeOffsetX = gaze.x * 4.5;
-  const eyeOffsetY = gaze.y * 2.5;
+  const headTiltDeg = motionReduced ? 0 :
+    activeGesture === 'listening' ? -4 + gaze.x * 2
+    : activeGesture === 'thinking' ? 5
+    : activeGesture === 'wave' ? -3
+    : activeGesture === 'celebrate' ? -2
+    : activeGesture === 'waiting' ? 3
+    : activeGesture === 'speaking' ? gaze.x * 2.5 + Math.sin(speechPhase) * 1.4
+    : gaze.x * 3;
+  const eyeOffsetX = motionReduced ? 0 : gaze.x * 4.5;
+  const eyeOffsetY = motionReduced ? 0 : gaze.y * 2.5 + (activeGesture === 'thinking' ? -2 : activeGesture === 'listening' ? 1 : 0);
 
   const rimGlowColor =
     effectiveState === 'SPEAKING'
@@ -139,8 +154,8 @@ export const AtlasRobotAvatar: React.FC<AtlasRobotAvatarProps> = ({
       <motion.div
         aria-hidden="true"
         animate={{
-          scale: ambientScale,
-          opacity:
+          scale: motionReduced ? 1 : ambientScale,
+          opacity: motionReduced ? 0.3 :
             effectiveState === 'IDLE'
               ? [0.22, 0.34, 0.22]
               : effectiveState === 'COMPUTING'
@@ -149,7 +164,7 @@ export const AtlasRobotAvatar: React.FC<AtlasRobotAvatarProps> = ({
         }}
         transition={{
           duration: effectiveState === 'SPEAKING' ? 0.9 : effectiveState === 'COMPUTING' ? 1.4 : 3.6,
-          repeat: Infinity,
+          repeat: motionReduced ? 0 : Infinity,
           ease: 'easeInOut',
         }}
         className="absolute inset-6 rounded-full blur-3xl pointer-events-none"
@@ -164,22 +179,25 @@ export const AtlasRobotAvatar: React.FC<AtlasRobotAvatarProps> = ({
         type="button"
         onClick={onClick}
         aria-label={
-          effectiveState === 'SPEAKING'
+          activeGesture === 'waiting' ? 'Atlas is waiting for your approval' : activeGesture === 'concerned' ? 'Atlas needs your attention' : effectiveState === 'SPEAKING'
             ? 'Atlas is speaking. Click to interrupt'
             : isMicActive
             ? 'Atlas is listening. Click to toggle microphone'
             : 'Atlas is idle. Click to activate voice'
         }
-        animate={{
-          y: effectiveState === 'SPEAKING' ? [-4, 4, -4] : [-7, 7, -7],
+        animate={motionReduced ? { y: 0, x: 0, rotate: 0, scale: 1 } : {
+          y: activeGesture === 'celebrate' ? [0, -14, 0, -8, 0] : activeGesture === 'speaking' ? [-3, 3, -3] : activeGesture === 'listening' ? [-2, 2, -2] : [-6, 6, -6],
+          x: activeGesture === 'concerned' ? [0, -5, 5, -4, 4, 0] : 0,
+          rotate: activeGesture === 'listening' ? [-1, 1, -1] : activeGesture === 'celebrate' ? [-2, 2, -2] : 0,
+          scale: activeGesture === 'celebrate' ? [1, 1.04, 1] : 1,
         }}
         transition={{
-          duration: effectiveState === 'SPEAKING' ? 2.2 : 4.2,
-          repeat: Infinity,
+          duration: activeGesture === 'celebrate' ? 0.9 : activeGesture === 'concerned' ? 0.45 : activeGesture === 'speaking' ? 2.2 : 4.2,
+          repeat: motionReduced || activeGesture === 'celebrate' || activeGesture === 'concerned' ? 0 : Infinity,
           ease: 'easeInOut',
         }}
-        whileHover={{ scale: 1.02 }}
-        whileTap={{ scale: 0.98 }}
+        whileHover={motionReduced ? undefined : { scale: 1.02 }}
+        whileTap={motionReduced ? undefined : { scale: 0.98 }}
         className="relative z-10 w-full h-full flex items-center justify-center cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70 rounded-full"
         title={
           effectiveState === 'SPEAKING'
@@ -255,11 +273,11 @@ export const AtlasRobotAvatar: React.FC<AtlasRobotAvatarProps> = ({
 
           {/* Floating Left Arm */}
           <motion.g
-            animate={{
-              y: effectiveState === 'SPEAKING' ? [-3, 2, -3] : [-2, 3, -2],
-              rotate: effectiveState === 'LISTENING' ? 6 : effectiveState === 'SPEAKING' ? 8 : 0,
+            animate={motionReduced ? { y: 0, rotate: activeGesture === 'celebrate' ? 18 : 0 } : {
+              y: activeGesture === 'speaking' ? [-4, 3, -4] : activeGesture === 'celebrate' ? [0, -10, 0] : [-2, 3, -2],
+              rotate: activeGesture === 'celebrate' ? [8, 28, 8] : activeGesture === 'speaking' ? [2, 14, 2] : activeGesture === 'listening' ? 7 : activeGesture === 'thinking' ? 4 : 0,
             }}
-            transition={{ duration: 3.1, repeat: Infinity, ease: 'easeInOut' }}
+            transition={{ duration: activeGesture === 'celebrate' ? 0.8 : 2.4, repeat: motionReduced ? 0 : Infinity, ease: 'easeInOut' }}
             style={{ transformOrigin: '62px 190px' }}
           >
             <path
@@ -280,11 +298,11 @@ export const AtlasRobotAvatar: React.FC<AtlasRobotAvatarProps> = ({
 
           {/* Floating Right Arm */}
           <motion.g
-            animate={{
-              y: effectiveState === 'SPEAKING' ? [2, -3, 2] : [2, -2, 2],
-              rotate: effectiveState === 'LISTENING' ? -6 : effectiveState === 'SPEAKING' ? -8 : 0,
+            animate={motionReduced ? { y: 0, rotate: activeGesture === 'wave' || activeGesture === 'waiting' ? -34 : activeGesture === 'celebrate' ? -18 : 0 } : {
+              y: activeGesture === 'wave' ? [-18, -24, -18] : activeGesture === 'waiting' ? [-14, -18, -14] : activeGesture === 'speaking' ? [3, -4, 3] : activeGesture === 'celebrate' ? [0, -10, 0] : [2, -2, 2],
+              rotate: activeGesture === 'wave' ? [-38, -58, -38, -58, -38] : activeGesture === 'waiting' ? [-34, -42, -34] : activeGesture === 'celebrate' ? [-8, -28, -8] : activeGesture === 'speaking' ? [-2, -14, -2] : activeGesture === 'listening' ? -7 : activeGesture === 'thinking' ? -4 : 0,
             }}
-            transition={{ duration: 3.1, repeat: Infinity, ease: 'easeInOut' }}
+            transition={{ duration: activeGesture === 'wave' ? 1.1 : activeGesture === 'celebrate' ? 0.8 : 2.4, repeat: motionReduced ? 0 : Infinity, ease: 'easeInOut' }}
             style={{ transformOrigin: '218px 190px' }}
           >
             <path
@@ -302,6 +320,16 @@ export const AtlasRobotAvatar: React.FC<AtlasRobotAvatarProps> = ({
               opacity="0.4"
             />
           </motion.g>
+
+          {(activeGesture === 'wave' || activeGesture === 'waiting' || activeGesture === 'celebrate') && (
+            <g aria-hidden="true">
+              <circle cx="238" cy="150" r="13" fill="url(#atlasArmShell)" stroke="url(#atlasCyanRim)" strokeWidth="1.4" />
+              {[226, 234, 242, 250].map((x) => <path key={x} d={`M ${x} 140 Q ${x + 2} 126 ${x + 5} 140`} fill="none" stroke="#DCE6F2" strokeWidth="4" strokeLinecap="round" />)}
+            </g>
+          )}
+          {activeGesture === 'celebrate' && !motionReduced && [52, 92, 188, 228].map((x, i) => (
+            <motion.path key={x} d={`M ${x} ${62 + i * 8} l 3 8 l 8 3 l -8 3 l -3 8 l -3 -8 l -8 -3 l 8 -3 Z`} fill="#67E8F9" animate={{ opacity: [0.2, 1, 0.2], scale: [0.7, 1.15, 0.7] }} transition={{ duration: 0.9, delay: i * 0.12, repeat: Infinity }} style={{ transformOrigin: `${x}px ${70 + i * 8}px` }} />
+          ))}
 
           {/* Tapered Glossy White Ovoid Torso */}
           <g>
@@ -357,11 +385,12 @@ export const AtlasRobotAvatar: React.FC<AtlasRobotAvatarProps> = ({
 
           {/* Floating Head Group with Gentle Tilt */}
           <motion.g
-            animate={{
+            animate={motionReduced ? { rotate: 0, y: 0, x: 0 } : {
               rotate: headTiltDeg,
-              y: effectiveState === 'LISTENING' ? -2 : 0,
+              y: activeGesture === 'listening' ? [-2, 2, -2] : activeGesture === 'speaking' ? [0, 2, 0] : 0,
+              x: activeGesture === 'listening' ? 3 : activeGesture === 'concerned' ? [0, -3, 3, 0] : 0,
             }}
-            transition={{ type: 'spring', stiffness: 120, damping: 16 }}
+            transition={motionReduced ? { duration: 0 } : activeGesture === 'listening' || activeGesture === 'speaking' ? { duration: 1.6, repeat: Infinity, ease: 'easeInOut' } : { type: 'spring', stiffness: 120, damping: 16 }}
             style={{ transformOrigin: '140px 104px' }}
           >
             {/* Left Circular Ear Accent */}
@@ -473,7 +502,7 @@ export const AtlasRobotAvatar: React.FC<AtlasRobotAvatarProps> = ({
 
             {/* Visor Facial Expressions (Eyes + Thinking/Speaking Feedback) */}
             <g transform={`translate(${eyeOffsetX}, ${eyeOffsetY})`}>
-              {effectiveState === 'SPEAKING' ? (
+              {activeGesture === 'concerned' ? (<><path d="M 102 80 Q 114 88 126 82" fill="none" stroke="#FBBF24" strokeWidth="4" strokeLinecap="round" /><path d="M 154 82 Q 166 88 178 80" fill="none" stroke="#FBBF24" strokeWidth="4" strokeLinecap="round" /><ellipse cx="114" cy="96" rx="9" ry="11" fill="#FDE68A" filter="url(#cyanGlow)" /><ellipse cx="166" cy="96" rx="9" ry="11" fill="#FDE68A" filter="url(#cyanGlow)" /><path d="M 130 121 Q 140 114 150 121" fill="none" stroke="#FBBF24" strokeWidth="3" strokeLinecap="round" /></>) : effectiveState === 'SPEAKING' || activeGesture === 'celebrate' || activeGesture === 'wave' ? (
                 <>
                   {/* Happy Expressive Arched Cyan Eyes when Speaking */}
                   <path
@@ -494,7 +523,7 @@ export const AtlasRobotAvatar: React.FC<AtlasRobotAvatarProps> = ({
                   />
 
                   {/* Live Animated Waveform Mouth inside Visor */}
-                  <g transform="translate(107, 104)">
+                  {effectiveState === 'SPEAKING' ? <g transform="translate(107, 104)">
                     {mouthBars.map((val, idx) => {
                       const barH = Math.max(3, (val / 100) * 16);
                       const x = idx * 7.5;
@@ -512,9 +541,9 @@ export const AtlasRobotAvatar: React.FC<AtlasRobotAvatarProps> = ({
                         />
                       );
                     })}
-                  </g>
+                  </g> : <path d="M 124 108 Q 140 124 156 108" fill="none" stroke="#67E8F9" strokeWidth="4" strokeLinecap="round" filter="url(#cyanGlow)" />}
                 </>
-              ) : effectiveState === 'COMPUTING' ? (
+              ) : effectiveState === 'COMPUTING' || activeGesture === 'thinking' || activeGesture === 'waiting' ? (
                 <>
                   {/* Focused Analytical Eyes + Scanning Dots */}
                   <motion.rect
@@ -635,12 +664,12 @@ export const AtlasRobotAvatar: React.FC<AtlasRobotAvatarProps> = ({
       <motion.div
         aria-hidden="true"
         animate={{
-          scaleX: effectiveState === 'SPEAKING' ? [0.92, 1.04, 0.92] : [0.88, 1.02, 0.88],
-          opacity: [0.35, 0.55, 0.35],
+          scaleX: motionReduced ? 1 : effectiveState === 'SPEAKING' ? [0.92, 1.04, 0.92] : [0.88, 1.02, 0.88],
+          opacity: motionReduced ? 0.45 : [0.35, 0.55, 0.35],
         }}
         transition={{
           duration: effectiveState === 'SPEAKING' ? 2.2 : 4.2,
-          repeat: Infinity,
+          repeat: motionReduced ? 0 : Infinity,
           ease: 'easeInOut',
         }}
         className="w-28 h-4 rounded-full bg-cyan-950/60 blur-md -mt-2 pointer-events-none"

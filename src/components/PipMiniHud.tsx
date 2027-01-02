@@ -12,7 +12,6 @@ import type { VoiceEngineState } from '../hooks/useVoiceEngine';
 interface PipMiniHudProps {
   status: 'IDLE' | 'LISTENING' | 'COMPUTING' | 'SPEAKING';
   osLabel: string;
-  commanderTitle: 'Sir' | 'Madam';
   voice: VoiceEngineState;
   isAudioMuted: boolean;
   onToggleAudioMute: () => void;
@@ -26,7 +25,6 @@ interface PipMiniHudProps {
 export const PipMiniHud: React.FC<PipMiniHudProps> = ({
   status,
   osLabel,
-  commanderTitle,
   voice,
   isAudioMuted,
   onToggleAudioMute,
@@ -103,7 +101,7 @@ export const PipMiniHud: React.FC<PipMiniHudProps> = ({
                   : 'WAKE: ATLAS'
                 : 'STANDBY'}
             </span>
-            <span className="text-slate-400">{commanderTitle}</span>
+            <span className="text-slate-400">Atlas</span>
           </div>
 
           <div className="flex items-end gap-0.5 h-5">
@@ -143,7 +141,7 @@ export const PipMiniHud: React.FC<PipMiniHudProps> = ({
           type="text"
           value={inputDirective}
           onChange={(e) => onInputChange(e.target.value)}
-          placeholder='Command Atlas...'
+          placeholder='Talk to Atlas...'
           className="flex-1 bg-slate-950 border border-cyan-500/30 rounded-xl px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
         />
         <button

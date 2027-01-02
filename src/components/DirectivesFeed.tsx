@@ -103,7 +103,7 @@ export const DirectivesFeed: React.FC<DirectivesFeedProps> = ({
               {msg.isProactiveAlert && <AlertTriangle className="w-3 h-3 text-amber-400" />}
               <span>
                 {msg.role === 'user'
-                  ? `COMMANDER (${msg.commanderTitle || 'Sir'})`
+                  ? 'YOU'
                   : msg.isProactiveAlert
                   ? 'ATLAS PROACTIVE WATCHER'
                   : 'ATLAS CORE'}

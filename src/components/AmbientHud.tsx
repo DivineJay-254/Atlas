@@ -17,7 +17,6 @@ import { VoiceEngineState } from '../hooks/useVoiceEngine';
 
 interface AmbientHudProps {
   status: 'IDLE' | 'LISTENING' | 'COMPUTING' | 'SPEAKING';
-  commanderTitle: 'Sir' | 'Madam';
   voice: VoiceEngineState;
   subAgents: SubAgentStatus;
   anticipatedIntent: PredictiveIntent | null;
@@ -33,7 +32,6 @@ interface AmbientHudProps {
 
 export const AmbientHud: React.FC<AmbientHudProps> = ({
   status,
-  commanderTitle,
   voice,
   subAgents,
   anticipatedIntent,
@@ -228,7 +226,7 @@ export const AmbientHud: React.FC<AmbientHudProps> = ({
         {/* Latest Spoken / Tactical Response Ticker */}
         <div className="w-full bg-slate-900/50 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-300 font-sans">
           <span className="font-mono text-[10px] uppercase text-cyan-400 block mb-0.5">
-            {voice.interimTranscript ? 'Listening...' : `Atlas (${commanderTitle})`}
+            {voice.interimTranscript ? 'Listening...' : 'Atlas'}
           </span>
           <p className="line-clamp-2 leading-relaxed">
             {voice.interimTranscript ? `"${voice.interimTranscript}"` : latestReply}

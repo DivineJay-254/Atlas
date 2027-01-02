@@ -391,7 +391,7 @@ export const MemoryModal: React.FC<MemoryModalProps> = ({
                     }`}
                   >
                     <div className="flex items-center justify-between font-mono text-[10px] text-slate-400 mb-1">
-                      <span>{d.role === 'user' ? `COMMANDER (${d.commanderTitle || 'Sir'})` : 'ATLAS'}</span>
+                      <span>{d.role === 'user' ? 'YOU' : 'ATLAS'}</span>
                       <span>{d.timestamp}</span>
                     </div>
                     <p className="leading-relaxed">{d.content}</p>
