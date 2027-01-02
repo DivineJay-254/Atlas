@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { CheckCircle2, KeyRound, Loader2, Trash2, Volume2, XCircle } from 'lucide-react';
 import {
   PROVIDER_OPTIONS,
@@ -7,6 +7,8 @@ import {
   type ProviderChoice,
   type ProviderSettings,
 } from '../services/providerSettings';
+import { describeVoice, loadVoices, pickNaturalVoice, preferredVoiceName, rankVoices, savePreferredVoice } from '../services/naturalSpeech';
+import { ATLAS_BUILD_VERSION, clearAppCachesAndReload, fetchServerVersion, isNewerVersion } from '../services/appUpdate';
 
 interface Props {
   settings: ProviderSettings;
@@ -21,6 +23,18 @@ export const ProviderSettingsPanel: React.FC<Props> = ({ settings, authToken, si
   const [showKey, setShowKey] = useState(false);
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [voiceName, setVoiceName] = useState(preferredVoiceName());
+  const [serverVersion, setServerVersion] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    void loadVoices().then((loaded) => { if (alive) setVoices(rankVoices(loaded)); });
+    void fetchServerVersion().then((version) => { if (alive) setServerVersion(version); });
+    return () => { alive = false; };
+  }, []);
+
+  const activeVoice = voices.find((v) => v.name === voiceName) || pickNaturalVoice(voices);
 
   const option = PROVIDER_OPTIONS.find((p) => p.id === draft.provider) || PROVIDER_OPTIONS[0];
   const saved = JSON.stringify(draft) === JSON.stringify(settings);
@@ -208,6 +222,33 @@ export const ProviderSettingsPanel: React.FC<Props> = ({ settings, authToken, si
       )}
 
       <p className="text-[10px] text-slate-400">{option.voiceNote}</p>
+
+      <label className="block space-y-1">
+        <span className="text-[11px] text-slate-300">Atlas voice</span>
+        <select
+          value={voiceName}
+          onChange={(e) => { setVoiceName(e.target.value); savePreferredVoice(e.target.value); setResult({ ok: true, text: e.target.value ? `Voice saved. Atlas will use ${e.target.value}. Tap Test voice to hear it.` : 'Voice saved. Atlas will pick the most natural voice it can find.' }); }}
+          className={inputClass}
+        >
+          <option value="">Best natural voice, automatic</option>
+          {voices.slice(0, 24).map((voice) => (
+            <option key={`${voice.name}-${voice.lang}`} value={voice.name}>{voice.name} ({voice.lang})</option>
+          ))}
+        </select>
+        <span className="block text-[10px] text-slate-500">Now using {describeVoice(activeVoice)} If Atlas still sounds robotic, choose a Natural, Neural, Siri, Samantha, Aria, Jenny, or Google voice here.</span>
+      </label>
+
+      <div className="rounded-lg bg-slate-950/70 border border-slate-800 p-2 space-y-1.5">
+        <p className="text-[10px] text-slate-400">Atlas version {ATLAS_BUILD_VERSION}{serverVersion ? `, server ${serverVersion}` : ''}.</p>
+        {isNewerVersion(serverVersion) ? (
+          <p className="text-[10px] text-amber-200">A newer Atlas is ready. Update now so the latest voice and fixes load.</p>
+        ) : (
+          <p className="text-[10px] text-slate-500">If Atlas looks or sounds like an old version, refresh the app files here.</p>
+        )}
+        <button type="button" onClick={() => void clearAppCachesAndReload()} className="w-full py-1.5 px-2 rounded-lg bg-slate-900 border border-cyan-500/30 text-cyan-200 text-[10px] cursor-pointer">
+          Update Atlas and reload
+        </button>
+      </div>
 
       <div className="flex gap-1.5">
         <button
