@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, globalShortcut, screen, session } = require('electron');
+const { app, BrowserWindow, dialog, globalShortcut, screen, session, shell } = require('electron');
 const path = require('path');
 const http = require('http');
 const { spawn } = require('child_process');
@@ -8,6 +8,7 @@ const HUD_URL = `http://127.0.0.1:${HUD_PORT}/?transparent=1`;
 
 let mainWindow = null;
 let serverProcess = null;
+let serverRestarts = 0;
 
 function checkServerReady() {
   return new Promise((resolve) => {
@@ -30,9 +31,17 @@ async function ensureBackendRunning() {
   const tsxCli = path.join(appRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs');
   serverProcess = spawn(process.execPath, [tsxCli, 'server.ts'], {
     cwd: appRoot,
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_ENV: app.isPackaged ? 'production' : process.env.NODE_ENV, PORT: String(HUD_PORT) },
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_ENV: app.isPackaged ? 'production' : process.env.NODE_ENV, PORT: String(HUD_PORT), ATLAS_BIND_HOST: '127.0.0.1' },
     stdio: 'ignore',
     windowsHide: true,
+  });
+  // Crash recovery. If the local server dies, bring it back with a
+  // short pause, a few times, instead of leaving a dead window.
+  serverProcess.on('exit', () => {
+    serverProcess = null;
+    if (app.isQuitting || serverRestarts >= 5) return;
+    serverRestarts += 1;
+    setTimeout(() => { void ensureBackendRunning(); }, 1000 * serverRestarts);
   });
 
   for (let i = 0; i < 40; i++) {
@@ -73,6 +82,21 @@ async function createFloatingHud() {
 
   mainWindow.setAlwaysOnTop(true, 'floating');
   mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  // The HUD window only ever shows local Atlas. Outside links open
+  // in the person browser, never inside the privileged window.
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (!url.startsWith(`http://127.0.0.1:${HUD_PORT}/`) && !url.startsWith(`http://localhost:${HUD_PORT}/`)) {
+      event.preventDefault();
+      if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+    }
+  });
+  mainWindow.webContents.on('render-process-gone', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) void mainWindow.loadURL(HUD_URL);
+  });
   await mainWindow.loadURL(HUD_URL);
 
   mainWindow.on('closed', () => {
@@ -124,8 +148,10 @@ async function checkForUpdates() {
 }
 
 app.whenReady().then(async () => {
-  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
-    callback(permission === 'media' || permission === 'notifications');
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+    const url = webContents.getURL();
+    const local = url.startsWith(`http://127.0.0.1:${HUD_PORT}/`) || url.startsWith(`http://localhost:${HUD_PORT}/`);
+    callback(local && (permission === 'media' || permission === 'notifications'));
   });
   await createFloatingHud();
   void checkForUpdates();
@@ -147,6 +173,7 @@ app.whenReady().then(async () => {
   });
 });
 
+app.on('before-quit', () => { app.isQuitting = true; });
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   if (serverProcess && !serverProcess.killed) {
