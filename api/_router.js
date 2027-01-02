@@ -1,0 +1,444 @@
+// Single hosted API router.
+//
+// Vercel Hobby allows at most 12 serverless functions per deployment.
+// Atlas previously shipped one file per endpoint (25 functions), which
+// fails that limit. Every hosted endpoint now lives here as a plain
+// handler, and api/[...path].js is the only function file. It passes
+// each request to routeApiRequest below, so public paths such as
+// /api/chat and /api/cloud/health keep working unchanged.
+//
+// Files starting with an underscore are not deployed as functions,
+// so this module and _lib.js do not count toward the limit.
+
+import {
+  betaInfo, briefing, cloudAuthorized, cloudProxy, connectionStatus,
+  demoResult, focusFrom, hostedNote, hostedProviderChat,
+  hostedProviderStatus, hostedProviderVision, hostedSkills, hostedSystem,
+  normalizeSpeech, send,
+} from './_lib.js';
+import { adminStats, recordAccountLogin } from './_accounts.js';
+
+
+// /api/alerts
+function alerts(req, res) { send(res, { alerts: [] }); }
+
+
+// /api/atlas/skills
+function atlasSkills(req, res) {
+  send(res, { status: 'success', mode: 'vercel', skills: hostedSkills.map((name) => ({ name })), note: 'Skills marked local Atlas need Atlas running on your computer. This hosted copy cannot control your desktop.' });
+}
+
+
+// /api/beta
+function beta(req, res) { send(res, betaInfo()); }
+
+
+// /api/beta/interest
+function betaInterest(req, res) {
+  if (req.method !== 'POST') return send(res, { error: 'POST required' }, 405);
+  const email = String(req.body?.email || '').trim();
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return send(res, { status: 'error', message: 'That email address does not look valid.' }, 400);
+  send(res, { status: 'success', hosted: true, message: 'Beta interest received in this hosted copy. Run Atlas locally to keep your beta record and feedback lessons on your computer.' });
+}
+
+
+// /api/briefing/morning
+function morningBriefing(req, res) {
+  const message = briefing();
+  send(res, { status: 'success', mode: 'vercel', hosted: true, localComputer: false, briefing: message, message, specs: null, note: hostedNote, focus: { active: false, remainingSeconds: 0 } });
+}
+
+
+// /api/chat
+async function chat(req, res) {
+  if (req.method !== 'POST') return send(res, { error: 'POST required' }, 405);
+  const startedAt = Date.now();
+  const original = String(req.body?.originalMessage || req.body?.message || '');
+  const text = normalizeSpeech(String(req.body?.message || ''));
+  const lower = text.toLowerCase();
+  const title = req.body?.commanderTitle || 'Sir';
+  const history = Array.isArray(req.body?.history) ? req.body.history.slice(-10) : [];
+  const contextSummary = String(req.body?.context?.summary || '').slice(0, 1000);
+  const done = (payload) => send(res, {
+    ...payload,
+    understoodAs: text,
+    context: { summary: contextSummary },
+    workingStatus: { label: 'Done', elapsedMs: Date.now() - startedAt },
+  });
+
+  if (/^(hi|hello|hey)\b/.test(lower)) return done({ reply: `Hello, ${title}. Talk to me in normal words. I can brief you, time focus, run the demo, and help online. Local Atlas can also control your computer with approval.`, toolCalls: [], modelUsed: 'local-mode' });
+  if (/^(thank you|thanks)\b/.test(lower)) return done({ reply: `You are welcome, ${title}. Tell me the next thing and I will keep going.`, toolCalls: [], modelUsed: 'local-mode' });
+  if (/\bwhat time\b|\btime is it\b/.test(lower)) return done({ reply: `It is ${new Date().toLocaleTimeString('en-CA', { timeZone: 'America/Halifax' })} in Halifax, ${title}.`, toolCalls: [], modelUsed: 'local-mode' });
+  if (/\bwhere were we\b|\bwhat were we doing\b/.test(lower)) return done({ reply: contextSummary ? `Here is where we are, ${title}. ${contextSummary}` : `We are starting fresh, ${title}. Tell me your goal in normal words.`, toolCalls: [], modelUsed: 'local-mode' });
+  if (/(which (ai )?provider|ai providers|provider status|what model|which model)/.test(lower)) {
+    const s = hostedProviderStatus();
+    return done({ reply: s.selected === 'local' ? `Atlas hosted copy is in local mode, ${title}. Providers are OpenAI, Atlas Cloud, OpenRouter, Claude, Ollama, and local. Atlas Cloud is recommended: sign in, no key.` : `Atlas is using ${s.selectedLabel}, model ${s.model}, ${title}.`, providers: s, toolCalls: [], modelUsed: 'local-mode' });
+  }
+  if (/(run (the )?demo|demo mode)/.test(lower)) { const demo = demoResult(); return done({ reply: demo.summary, demo, toolCalls: [], modelUsed: 'local-mode' }); }
+  if (/(what can you do|your skills|list (your )?skills)/.test(lower)) return done({ reply: `Here is what I can do, ${title}: ${hostedSkills.join(', ')}. Talk in normal words. Say run demo to watch a full task.`, skills: hostedSkills, toolCalls: [], modelUsed: 'local-mode' });
+  if (/(make a plan|plan to|run the plan)/.test(lower)) return done({ reply: `Planning with approval gates runs in local Atlas, ${title}. This hosted copy cannot see your screen or control your computer. Run Atlas locally, then tell me your goal in normal words.`, mode: 'vercel', localComputer: false, toolCalls: [], modelUsed: 'local-mode' });
+  if (/(system| cpu| ram|memory)/.test(lower)) return done({ reply: `System check, ${title}. ${hostedNote} Your browser can still show core count, device memory estimate, battery if available, and online status in the header.`, mode: 'vercel', localComputer: false, specs: null, toolCalls: [], modelUsed: 'local-mode' });
+  if (lower.includes('briefing')) return done({ reply: briefing(), mode: 'vercel', specs: null, toolCalls: [], modelUsed: 'local-mode' });
+  if (lower.includes('focus') || lower.includes('work protocol')) {
+    const stop = lower.includes('stop');
+    const minutes = Number(lower.match(/(\d{1,3})\s*(min|minute)/)?.[1] || 25);
+    const focus = focusFrom(stop ? { action: 'stop' } : { durationMinutes: minutes });
+    return done({ reply: stop ? `Focus stopped, ${title}.` : `Work focus started, ${title}. ${focus.durationMinutes} minute timer is running in your browser.`, focus, toolCalls: [], modelUsed: 'local-mode' });
+  }
+  if (/(computer control|control status|emergency stop|organize|preview.*downloads|data tools)/.test(lower)) return done({ reply: `Computer control needs Atlas running locally on your computer, ${title}. This hosted copy cannot see your screen, move your mouse, type, or organize your files. Run Atlas locally on Windows, macOS, or full Linux for full control.`, mode: 'vercel', localComputer: false, toolCalls: [], modelUsed: 'local-mode' });
+  if (/(vision|camera|screen)/.test(lower)) return done({ reply: `Computer vision is ready, ${title}. Tap Computer Vision, allow camera or screen share, then tap Analyze. Hosted fallback confirms capture. Object naming needs OpenAI, Atlas Cloud, Claude, or OpenRouter configured.`, toolCalls: [], modelUsed: 'local-mode' });
+
+  let providerNote = '';
+  try {
+    const settings = req.body?.providerSettings;
+    if (String(settings?.provider || '').toLowerCase() === 'cloud') {
+      const out = await cloudProxy('/api/cloud/chat', settings, { message: text, history, context: { summary: contextSummary }, commanderTitle: title });
+      return done({ reply: out.reply, toolCalls: [], modelUsed: out.modelUsed || 'atlas-cloud', provider: 'cloud' });
+    }
+    const out = await hostedProviderChat(text, title, settings, history, contextSummary);
+    if (out) return done({ reply: out.reply, toolCalls: [], modelUsed: `${out.provider}:${out.model}`, provider: out.provider });
+  } catch (err) {
+    providerNote = ` ${String(err?.message || err)} I recovered in local mode instead of stopping.`;
+  }
+  return done({
+    reply: `I understand, ${title}. In this hosted copy I can run the demo, briefing, focus timer, and vision capture now. For full AI answers, use Atlas Cloud by signing in, or configure OpenAI, Claude, or OpenRouter. Computer control needs Atlas running locally.${providerNote}`,
+    toolCalls: [], modelUsed: 'local-mode', recovered: Boolean(providerNote),
+    originalMessage: original,
+  });
+}
+
+
+// /api/cloud/chat
+async function cloudChat(req, res) {
+  if (req.method !== 'POST') return send(res, { error: 'POST required' }, 405);
+  if (!cloudAuthorized(req)) return send(res, { status: 'error', message: 'Atlas Cloud sign in required. This endpoint is not open to the public.' }, 401);
+  const message = String(req.body?.message || '').trim().slice(0, 4000);
+  if (!message) return send(res, { status: 'error', message: 'Message required.' }, 400);
+  const status = hostedProviderStatus();
+  if (status.selected === 'local') return send(res, { status: 'error', message: 'Atlas Cloud has no AI provider configured on the server yet.' }, 503);
+  try {
+    const title = req.body?.commanderTitle === 'Madam' ? 'Madam' : 'Sir';
+    const out = await hostedProviderChat(message, title);
+    if (!out) return send(res, { status: 'error', message: 'Atlas Cloud has no AI provider configured on the server yet.' }, 503);
+    return send(res, { status: 'success', reply: out.reply, modelUsed: `${out.provider}:${out.model}`, provider: 'cloud' });
+  } catch (err) {
+    return send(res, { status: 'error', message: String(err?.message || err) }, 502);
+  }
+}
+
+
+// /api/cloud/health
+function cloudHealth(req, res) {
+  const provider = hostedProviderStatus();
+  const cloudTokenConfigured = Boolean(String(process.env.ATLAS_CLOUD_TOKEN || '').trim());
+  send(res, {
+    status: 'ok', service: 'atlas-cloud', mode: 'vercel',
+    provider: provider.selected, providerLabel: provider.selectedLabel,
+    providerConfigured: provider.configured, model: provider.model,
+    cloudTokenConfigured,
+    readyForUsers: provider.selected !== 'local' && provider.configured && cloudTokenConfigured,
+    note: 'Users sign in and never handle a key. Put an auth gateway, rate limits, and a provider billing cap in front of Atlas Cloud.',
+    timestamp: new Date().toISOString(),
+  });
+}
+
+
+// /api/cloud/tts
+async function cloudTts(req, res) {
+  if (!cloudAuthorized(req)) return send(res, { status: 'error', message: 'Atlas Cloud sign in required.' }, 401);
+  // Server environment keys only. Strip any client provider settings.
+  const provider = String(process.env.ATLAS_PROVIDER || '').toLowerCase();
+  req.body = {
+    text: req.body?.text,
+    commanderTitle: req.body?.commanderTitle,
+    providerSettings: provider === 'openai' ? { provider: 'openai' } : undefined,
+  };
+  return ttsSpeak(req, res);
+}
+
+
+// /api/connections
+function connections(req, res) { send(res, connectionStatus()); }
+
+
+// /api/demo/run
+function demoRun(req, res) { send(res, demoResult()); }
+
+
+// /api/focus
+function focus(req, res) {
+  const focus = req.method === 'POST' ? focusFrom(req.body || {}) : focusFrom({ action: 'status' });
+  send(res, { status: 'success', mode: 'vercel', focus, message: focus.active ? `Focus timer started for ${focus.durationMinutes} minutes.` : 'Focus timer stopped.' });
+}
+
+
+// /api/health
+function health(req, res) {
+  const provider = hostedProviderStatus();
+  send(res, {
+    status: 'ok', mode: 'vercel', hosted: true, localComputer: false,
+    provider: provider.selected,
+    cloudReady: provider.selected !== 'local' && provider.configured && Boolean(String(process.env.ATLAS_CLOUD_TOKEN || '').trim()),
+    connections: connectionStatus().providers.map((p) => ({ id: p.id, state: p.state })),
+    timestamp: new Date().toISOString(),
+  });
+}
+
+
+// /api/learning/feedback
+// Hosted copy has no durable local disk. Feedback is accepted for the
+// session response and the person is told to use local Atlas for a
+// persistent learning loop, rather than pretending it was stored.
+function learningFeedback(req, res) {
+  if (req.method === 'GET') return send(res, { status: 'success', feedback: [], hosted: true, note: 'Persistent feedback lessons live in local Atlas.' });
+  if (req.method !== 'POST') return send(res, { error: 'POST required' }, 405);
+  const text = String(req.body?.text || '').trim().slice(0, 1000);
+  if (!text) return send(res, { status: 'error', message: 'Tell Atlas what worked, what failed, or what to remember.' }, 400);
+  send(res, { status: 'success', hosted: true, entry: { kind: String(req.body?.kind || 'idea'), text, createdAt: new Date().toISOString() }, message: 'Feedback received. Run Atlas locally for persistent lessons that improve future answers.' });
+}
+
+
+// /api/learning/summary
+function learningSummary(req, res) {
+  send(res, { status: 'success', hosted: true, totalFeedback: 0, counts: {}, averageRating: null, lessons: [], ideas: [], recent: [], note: 'Persistent feedback lessons live in local Atlas on your computer.' });
+}
+
+
+// /api/memory
+function memory(req, res) { send(res, { status: 'success', mode: 'vercel', preferences: { commanderTitle: 'Sir', watchThresholds: { cpu: 85, memory: 85, battery: 20 } }, learnedFacts: [], projectContext: [], directives: [], diagnostics: [], dailyReflections: [], learningStats: { streakDays: 0 } }); }
+
+
+// /api/predictive/intent
+function predictiveIntent(req, res) { send(res, { status: 'success', intent: null }); }
+
+
+// /api/providers
+function providers(req, res) { send(res, { status: 'success', mode: 'vercel', ...hostedProviderStatus() }); }
+
+
+// /api/providers/test
+async function providersTest(req, res) {
+  if (req.method !== 'POST') return send(res, { error: 'POST required' }, 405);
+  const provider = String(req.body?.provider || '').toLowerCase();
+  try {
+    if (provider === 'local') return send(res, { status: 'success', ok: true, provider: 'local', message: 'Local mode works with no key. Voice uses your browser speech.' });
+    if (provider === 'cloud') {
+      const out = await cloudProxy('/api/cloud/chat', req.body, { message: 'Reply with exactly: OK', history: [], commanderTitle: 'Sir' });
+      return send(res, { status: 'success', ok: true, provider: 'cloud', message: `Atlas Cloud works. You are signed in and no key was needed. Model: ${out.modelUsed || 'atlas-cloud'}.` });
+    }
+    const out = await hostedProviderChat('Reply with exactly: OK', 'Sir', req.body);
+    if (!out) return send(res, { status: 'error', ok: false, message: 'Choose a provider first.' }, 400);
+    return send(res, { status: 'success', ok: true, provider: out.provider, model: out.model, message: `${out.provider} key works, model ${out.model}. Save locally to use it. Your key stays in your browser.` });
+  } catch (err) {
+    return send(res, { status: 'error', ok: false, message: String(err?.message || err) }, 400);
+  }
+}
+
+
+// /api/skills
+function skills(req, res) { send(res, { status: 'success', skills: [] }); }
+
+
+// /api/system-check
+function systemCheck(req, res) { send(res, hostedSystem()); }
+
+
+// /api/telemetry/live
+function telemetryLive(req, res) { send(res, { ...hostedSystem(), alerts: [] }); }
+
+
+// /api/tts/speak
+// Provider voice when a key is present, Atlas Cloud voice when signed in.
+// Otherwise 503 and the browser speech fallback speaks, with no key needed.
+async function ttsSpeak(req, res) {
+  if (req.method !== 'POST') return send(res, { error: 'POST required' }, 405);
+  const text = String(req.body?.text || '').replace(/[*#`_]/g, '').replace(/\s+/g, ' ').trim().slice(0, 600);
+  if (!text) return send(res, { error: 'Text required' }, 400);
+  const settings = req.body?.providerSettings || {};
+  const provider = String(settings.provider || '').toLowerCase();
+  const title = req.body?.commanderTitle === 'Madam' ? 'Madam' : 'Sir';
+  try {
+    if (provider === 'cloud') {
+      const out = await cloudProxy('/api/cloud/tts', settings, { text, commanderTitle: title });
+      if (out?.audio) {
+        res.setHeader('Content-Type', out.contentType || 'audio/mpeg');
+        res.setHeader('Cache-Control', 'no-cache');
+        return res.status(200).send(out.audio);
+      }
+    }
+    const openAiKey = provider === 'openai'
+      ? String(settings.apiKey || '').trim() || String(process.env.OPENAI_API_KEY || '').trim()
+      : '';
+    if (openAiKey) {
+      const speech = await fetch('https://api.openai.com/v1/audio/speech', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${openAiKey}` },
+        body: JSON.stringify({ model: process.env.OPENAI_TTS_MODEL || 'gpt-4o-mini-tts', voice: title === 'Madam' ? 'nova' : 'onyx', input: text, response_format: 'mp3' }),
+      });
+      if (speech.ok) {
+        res.setHeader('Content-Type', 'audio/mpeg');
+        res.setHeader('Cache-Control', 'no-cache');
+        return res.status(200).send(Buffer.from(await speech.arrayBuffer()));
+      }
+    }
+  } catch { /* browser voice fallback */ }
+  return send(res, { error: 'Local voice mode. Use browser speech synthesis.' }, 503);
+}
+
+
+// /api/vision/analyze
+function dimensions(buf, mime) {
+  try {
+    if (mime.includes('png') && buf.length > 24) return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+    if (mime.includes('jpeg') || mime.includes('jpg')) {
+      let i = 2;
+      while (i < buf.length - 9) {
+        if (buf[i] !== 0xff) { i += 1; continue; }
+        const marker = buf[i + 1];
+        const len = buf.readUInt16BE(i + 2);
+        if ([0xc0,0xc1,0xc2].includes(marker)) return { height: buf.readUInt16BE(i + 5), width: buf.readUInt16BE(i + 7) };
+        i += 2 + len;
+      }
+    }
+  } catch {}
+  return null;
+}
+async function visionAnalyze(req, res) {
+  if (req.method !== 'POST') return send(res, { error: 'POST required' }, 405);
+  const raw = String(req.body?.imageBase64 || '');
+  const mime = String(req.body?.mimeType || (raw.match(/^data:([^;]+)/)?.[1]) || 'image/jpeg');
+  const base64 = raw.includes(',') ? raw.split(',').pop() : raw;
+  if (!base64) return send(res, { error: 'No image received. Capture or upload a frame first.' }, 400);
+  const buf = Buffer.from(base64, 'base64');
+  const dim = dimensions(buf, mime);
+  const sizeKb = Math.max(1, Math.round(buf.length / 1024));
+  try {
+    const out = await hostedProviderVision({
+      imageBase64: base64,
+      mimeType: mime,
+      prompt: String(req.body?.prompt || 'Analyze this image or screen capture. Identify what is visible, any errors or warnings, readable text that matters, and concise recommended actions in 1-3 crisp sentences.'),
+      override: req.body?.providerSettings || null,
+    });
+    if (out) return send(res, { status: 'success', mode: 'vercel', analysis: out.analysis, modelUsed: `${out.provider}:${out.model}`, provider: out.provider, isNominal: false, isAlert: false, image: { width: dim?.width || null, height: dim?.height || null, sizeKb, mimeType: mime } });
+  } catch { /* honest local fallback below */ }
+  const analysis = `Vision capture received. ${dim ? `Image is ${dim.width} by ${dim.height} pixels. ` : ''}File size is about ${sizeKb} KB, format ${mime}. This hosted local fallback confirms capture and preview only. Naming objects or reading text needs a vision capable provider configured on the server, a bring your own key in Settings, or Atlas running locally.`;
+  send(res, { status: 'success', mode: 'vercel', analysis, modelUsed: 'local-vision', isNominal: true, isAlert: false, image: { width: dim?.width || null, height: dim?.height || null, sizeKb, mimeType: mime } });
+}
+
+
+// /api/weather
+function weather(req, res) { send(res, { error: 'Weather is not connected in hosted copy.' }); }
+
+
+// /api/auth/session
+// Counts one login after provider sign in and clear consent.
+async function authSession(req, res) {
+  if (req.method !== 'POST') return send(res, { error: 'POST required' }, 405);
+  const out = await recordAccountLogin(req);
+  return send(res, out.body, out.status);
+}
+
+// /api/auth/heartbeat
+// Light active signal from a signed in, consenting user.
+async function authHeartbeat(req, res) {
+  if (req.method !== 'POST') return send(res, { error: 'POST required' }, 405);
+  const out = await recordAccountLogin(req, { heartbeatOnly: true });
+  return send(res, out.body, out.status);
+}
+
+// /api/admin/stats
+// Total users, total logins, and active users. Admin only.
+async function adminStatsRoute(req, res) {
+  const out = await adminStats(req);
+  return send(res, out.body, out.status);
+}
+
+// /api/templates
+function templates(req, res) {
+  send(res, {
+    status: 'success',
+    templates: [
+      { id: 'email-reply', category: 'Email', title: 'Draft an email reply' },
+      { id: 'job-application', category: 'Jobs', title: 'Tailor a job application' },
+      { id: 'study-plan', category: 'Study', title: 'Make a study plan' },
+      { id: 'business-post', category: 'Business', title: 'Write a business post' },
+      { id: 'clean-data', category: 'Data', title: 'Clean and check my data' },
+      { id: 'meeting-notes', category: 'Work', title: 'Turn notes into actions' },
+      { id: 'research-brief', category: 'Research', title: 'Research a topic for me' },
+      { id: 'organize-files', category: 'Computer', title: 'Organize my files' },
+    ],
+    note: 'Full template text lives in the app in English and Swahili.',
+  });
+}
+
+// /api/plugins
+function plugins(req, res) {
+  send(res, {
+    status: 'success',
+    plugins: [
+      { id: 'builtin.email-draft', name: 'Email draft', category: 'Email', version: '1.0.0', author: 'Atlas' },
+      { id: 'builtin.data-clean', name: 'Data cleaning', category: 'Data', version: '1.0.0', author: 'Atlas' },
+      { id: 'builtin.study-coach', name: 'Study coach', category: 'Study', version: '1.0.0', author: 'Atlas' },
+      { id: 'builtin.job-helper', name: 'Job helper', category: 'Jobs', version: '1.0.0', author: 'Atlas' },
+      { id: 'builtin.market-brief', name: 'Market brief', category: 'Trading', version: '1.0.0', author: 'Atlas' },
+    ],
+    note: 'Plugin skills are declarative prompt manifests. Atlas never runs arbitrary plugin code.',
+  });
+}
+
+const routes = {
+  'alerts': alerts,
+  'atlas/skills': atlasSkills,
+  'beta': beta,
+  'beta/interest': betaInterest,
+  'briefing/morning': morningBriefing,
+  'chat': chat,
+  'cloud/chat': cloudChat,
+  'cloud/health': cloudHealth,
+  'cloud/tts': cloudTts,
+  'connections': connections,
+  'demo/run': demoRun,
+  'focus': focus,
+  'health': health,
+  'learning/feedback': learningFeedback,
+  'learning/summary': learningSummary,
+  'memory': memory,
+  'predictive/intent': predictiveIntent,
+  'providers': providers,
+  'providers/test': providersTest,
+  'skills': skills,
+  'system-check': systemCheck,
+  'telemetry/live': telemetryLive,
+  'tts/speak': ttsSpeak,
+  'vision/analyze': visionAnalyze,
+  'weather': weather,
+  'auth/session': authSession,
+  'auth/heartbeat': authHeartbeat,
+  'admin/stats': adminStatsRoute,
+  'templates': templates,
+  'plugins': plugins,
+};
+
+export const hostedRoutePaths = Object.keys(routes).map((route) => `/api/${route}`);
+
+function requestRoute(req) {
+  // Prefer the original URL. It keeps the public path and query string
+  // exactly as the browser sent them.
+  try {
+    const pathname = new URL(req.url || '/', 'http://atlas.local').pathname;
+    const route = pathname.replace(/^\/api\/?/, '').replace(/\/+$/, '');
+    if (route) return decodeURIComponent(route);
+  } catch { /* fall through to the catch all parameter */ }
+  const param = req.query?.path;
+  if (Array.isArray(param)) return param.join('/');
+  return String(param || '').replace(/^\/+|\/+$/g, '');
+}
+
+export async function routeApiRequest(req, res) {
+  const route = requestRoute(req);
+  const handler = routes[route];
+  if (!handler) {
+    return send(res, { status: 'error', error: 'Unknown Atlas API endpoint.', path: `/api/${route}` }, 404);
+  }
+  return handler(req, res);
+}
