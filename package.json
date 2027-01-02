@@ -19,7 +19,7 @@
     "dist:linux": "npm run build && electron-builder --linux AppImage deb --x64 --publish never",
     "cloud:health": "node -e \"fetch((process.env.ATLAS_CLOUD_URL||'http://localhost:3000')+'/api/cloud/health').then(r=>r.json()).then(x=>console.log(JSON.stringify(x,null,2))).catch(e=>{console.error(e.message);process.exit(1)})\"",
     "pages:dev": "npm run build && npx wrangler pages dev dist",
-    "pages:deploy": "npm run build && npx wrangler pages deploy dist --project-name atlas",
+    "pages:deploy": "npm run build && npx wrangler pages deploy dist --project-name atlas-divinejay",
     "test:cloudflare": "node scripts/test-cloudflare-adapter.mjs",
     "check:secrets": "node scripts/check-secrets.mjs",
     "test:hardening": "node scripts/test-hardening.mjs",

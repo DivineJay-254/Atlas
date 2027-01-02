@@ -1,6 +1,6 @@
 # Cloudflare Pages configuration for Atlas.
 # Vercel keeps using vercel.json. This file does not affect Vercel.
-name = "atlas"
+name = "atlas-divinejay"
 pages_build_output_dir = "dist"
 compatibility_date = "2025-04-01"
 # The shared API router uses node:crypto and Buffer for account
