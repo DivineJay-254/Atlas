@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -45,18 +45,20 @@ import {
   LayoutTemplate,
 } from 'lucide-react';
 import { DirectivesFeed } from './components/DirectivesFeed';
-import { TerminalDrawer } from './components/TerminalDrawer';
-import { MemoryModal } from './components/MemoryModal';
+const TerminalDrawer = lazy(() => import('./components/TerminalDrawer').then((m) => ({ default: m.TerminalDrawer })));
+const MemoryModal = lazy(() => import('./components/MemoryModal').then((m) => ({ default: m.MemoryModal })));
 import { PipMiniHud } from './components/PipMiniHud';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { AtlasRobotAvatar, type AtlasGesture } from './components/AtlasRobotAvatar';
 import { AuthScreen } from './components/AuthScreen';
-import { PermissionsModal } from './components/PermissionsModal';
+const PermissionsModal = lazy(() => import('./components/PermissionsModal').then((m) => ({ default: m.PermissionsModal })));
 import { ConfirmActionModal } from './components/ConfirmActionModal';
-import { ExecutionLogDrawer } from './components/ExecutionLogDrawer';
+const ExecutionLogDrawer = lazy(() => import('./components/ExecutionLogDrawer').then((m) => ({ default: m.ExecutionLogDrawer })));
 import { useVoiceEngine } from './hooks/useVoiceEngine';
 import { loadVoices, naturalProsody, pickNaturalVoice, speechChunks } from './services/naturalSpeech';
+import { loadVoicePreference, parseVoiceGenderCommand, saveVoicePreference, setVoiceAccountScope, setVoiceGender, speakWithKokoro, type VoicePreference } from './services/kokoroVoice';
+import { startVoiceDucking, type VoiceDuckingHandle } from './services/voiceDucking';
 import { useBridgeSocket } from './hooks/useBridgeSocket';
 import {
   authService,
@@ -80,16 +82,37 @@ import {
   understandMessage,
   type AtlasIntent,
 } from './services/conversation';
-import { ProviderSettingsPanel } from './components/ProviderSettingsPanel';
-import { ConnectionsPanel } from './components/ConnectionsPanel';
+const ProviderSettingsPanel = lazy(() => import('./components/ProviderSettingsPanel').then((m) => ({ default: m.ProviderSettingsPanel })));
+const ConnectionsPanel = lazy(() => import('./components/ConnectionsPanel').then((m) => ({ default: m.ConnectionsPanel })));
 import { clearAppCachesAndReload, fetchServerVersion, isNewerVersion } from './services/appUpdate';
-import { BetaTesterPanel } from './components/BetaTesterPanel';
-import { AtlasExtrasPanel } from './components/AtlasExtrasPanel';
-import { OnboardingTour } from './components/OnboardingTour';
+const BetaTesterPanel = lazy(() => import('./components/BetaTesterPanel').then((m) => ({ default: m.BetaTesterPanel })));
+import { DownloadAtlas } from './components/DownloadAtlas';
+const AtlasExtrasPanel = lazy(() => import('./components/AtlasExtrasPanel').then((m) => ({ default: m.AtlasExtrasPanel })));
+const OnboardingTour = lazy(() => import('./components/OnboardingTour').then((m) => ({ default: m.OnboardingTour })));
 import { loadLanguage, saveLanguage, t, type AtlasLanguage } from './services/i18n';
 import { applyPreferences, loadPreferences, savePreferences, type AtlasPreferences } from './services/preferences';
 import { installCrashReporting } from './services/crashReporting';
 import { clearQueue, loadQueue, queueMessage } from './services/offlineQueue';
+import {
+  addReminder,
+  advanceTeachSession,
+  createTeachSession,
+  detectOllama,
+  dueReminders,
+  isReminderListCommand,
+  loadReminders,
+  loadTeachSession,
+  nextReminderAfterDone,
+  offlineGuidance,
+  parseReminder,
+  parseTeachCommand,
+  reminderListReply,
+  reminderReply,
+  saveReminders,
+  saveTeachSession,
+  teachProgress,
+  teachPrompt,
+} from './services/atlasPerfect';
 import {
   authRequiredHere,
   chooseGuestDemo,
@@ -282,6 +305,44 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [authSession]);
 
+  // Proactive local reminders. Atlas speaks up while open, and uses a
+  // browser notification only if permission was already granted.
+  useEffect(() => {
+    const check = () => {
+      const reminders = loadReminders();
+      const due = dueReminders(reminders);
+      if (!due.length) return;
+      const now = new Date();
+      let next = reminders.map((r) => due.some((d) => d.id === r.id)
+        ? { ...r, notifiedAt: now.toISOString(), doneAt: r.repeat ? undefined : now.toISOString() }
+        : r);
+      for (const item of due) {
+        const following = nextReminderAfterDone(item, now);
+        if (following) next = [...next.filter((r) => r.id !== item.id), following];
+        const reply = `Reminder: ${item.text}.`;
+        const msgId = `reminder-${item.id}-${now.getTime()}`;
+        setMessages((prev) => [...prev, {
+          id: msgId, role: 'assistant', content: reply,
+          timestamp: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          modelUsed: 'Reminder',
+        }]);
+        showGesture('wave', 2200);
+        if (!isAudioMutedRef.current) playSpeech(msgId, reply);
+        try {
+          if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+            new Notification('Atlas reminder', { body: item.text });
+          }
+        } catch { /* notification is optional */ }
+      }
+      saveReminders(next);
+    };
+    check();
+    const timer = window.setInterval(check, 20000);
+    return () => window.clearInterval(timer);
+    // playSpeech and showGesture are stable enough for this local checker.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Send queued offline messages when the connection returns.
   useEffect(() => {
     const flush = () => {
@@ -341,6 +402,7 @@ export default function App() {
 
   const currentAudioRef = useRef<HTMLAudioElement | null>(null);
   const speechUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const speechTokenRef = useRef(0);
   const speechSafetyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const speechStartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingAutoSpeakRef = useRef<{ id: string; text: string } | null>(null);
@@ -350,6 +412,8 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const isAudioMutedRef = useRef(isAudioMuted);
   isAudioMutedRef.current = isAudioMuted;
+  const voiceDuckingRef = useRef<VoiceDuckingHandle | null>(null);
+  const duckingVolumeRef = useRef(1);
 
   const bridgeModeLabel = useMemo(() => getBridgeModeLabel(), []);
   const activeConfirmation = pendingConfirmQueue[0] || null;
@@ -388,11 +452,13 @@ export default function App() {
       if (!active) return;
       setAuthReady(true);
       if (!session || !firebaseUser) {
+        setVoiceAccountScope(null);
         setAuthSession((current) => current.user.provider === 'google' ? LOCAL_GUEST_SESSION : current);
         setIsPermissionsOpen(false);
         setIsPermissionsOnboarding(false);
         return;
       }
+      setVoiceAccountScope(session.user.id || session.user.email);
       setAuthSession(session);
       setShowOptionalSignIn(false);
 
@@ -401,6 +467,9 @@ export default function App() {
           if (!active) return;
           setPermissions(saved.permissions);
           setSafeMode(saved.safeMode);
+          // Voice choice sticks per account: profile wins, then the
+          // account keyed copy on this device.
+          if (saved.voicePreference) saveVoicePreference(saved.voicePreference, false);
           onboardingCompletedRef.current = saved.onboardingCompleted;
           setIsPermissionsOnboarding(false);
         })
@@ -414,6 +483,21 @@ export default function App() {
       unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    const onVoicePreference = (event: Event) => {
+      const pref = (event as CustomEvent<VoicePreference>).detail;
+      if (!pref || authSession?.user?.provider !== 'google' || !authSession.user.id) return;
+      saveUserSettings(authSession.user.id, {
+        permissions,
+        safeMode,
+        onboardingCompleted: onboardingCompletedRef.current,
+        voicePreference: pref,
+      }).catch(() => { /* account keyed local copy still sticks */ });
+    };
+    window.addEventListener('atlas-voice-preference', onVoicePreference);
+    return () => window.removeEventListener('atlas-voice-preference', onVoicePreference);
+  }, [authSession?.user?.id, authSession?.user?.provider, permissions, safeMode]);
 
   const handleSavePermissions = useCallback(
     (nextPerms: AtlasPermissions, nextSafeMode: boolean, markOnboarded = true) => {
@@ -451,6 +535,10 @@ export default function App() {
 
   // Full-duplex Barge-In Interruption
   const handleBargeIn = useCallback(() => {
+    voiceDuckingRef.current?.stop();
+    voiceDuckingRef.current = null;
+    duckingVolumeRef.current = 1;
+    speechTokenRef.current += 1;
     pendingAutoSpeakRef.current = null;
     if (speechStartTimerRef.current) {
       clearTimeout(speechStartTimerRef.current);
@@ -473,6 +561,48 @@ export default function App() {
     setStatus('IDLE');
   }, []);
   handleBargeInRef.current = handleBargeIn;
+
+  // Duck Atlas own voice when Divine talks or noise rises, pause if it
+  // stays loud, resume when quiet, stop on clear sustained speech.
+  // The monitor only opens the mic when permission is already granted.
+  const beginVoiceDucking = useCallback((mode: 'audio' | 'browser', token: number) => {
+    voiceDuckingRef.current?.stop();
+    duckingVolumeRef.current = 1;
+    voiceDuckingRef.current = startVoiceDucking(() => {
+      if (speechTokenRef.current !== token) return null;
+      if (mode === 'browser') {
+        if (!('speechSynthesis' in window)) return null;
+        const synth = window.speechSynthesis;
+        return {
+          setVolume: (volume: number) => {
+            duckingVolumeRef.current = volume;
+            if (speechUtteranceRef.current) speechUtteranceRef.current.volume = volume;
+            // Browsers ignore mid utterance volume changes, so duck by
+            // pausing, then resume once the room is quiet again.
+            if (volume <= 0.3 && synth.speaking && !synth.paused) synth.pause();
+            if (volume >= 0.95 && synth.paused) synth.resume();
+          },
+          pause: () => { if (synth.speaking && !synth.paused) synth.pause(); },
+          resume: () => { if (synth.paused) synth.resume(); },
+          stop: () => handleBargeInRef.current?.(),
+        };
+      }
+      const audio = currentAudioRef.current;
+      if (!audio) return null;
+      return {
+        setVolume: (volume: number) => { duckingVolumeRef.current = volume; audio.volume = volume; },
+        pause: () => { if (!audio.paused && !audio.ended) audio.pause(); },
+        resume: () => { if (audio.paused && !audio.ended) void audio.play().catch(() => {}); },
+        stop: () => handleBargeInRef.current?.(),
+      };
+    });
+  }, []);
+
+  const endVoiceDucking = useCallback(() => {
+    voiceDuckingRef.current?.stop();
+    voiceDuckingRef.current = null;
+    duckingVolumeRef.current = 1;
+  }, []);
 
   const fallbackWebSpeech = useCallback(
     (msgId: string, text: string) => {
@@ -514,7 +644,9 @@ export default function App() {
         const voice = pickNaturalVoice(voices, lang.startsWith('sw') ? 'sw' : 'en');
         setPlayingAudioId(msgId);
         setStatus('SPEAKING');
+        beginVoiceDucking('browser', speechTokenRef.current);
         const finalize = () => {
+          endVoiceDucking();
           if (speechSafetyTimerRef.current) clearTimeout(speechSafetyTimerRef.current);
           speechSafetyTimerRef.current = null;
           speechUtteranceRef.current = null;
@@ -531,7 +663,7 @@ export default function App() {
           const prosody = naturalProsody(index, chunks.length);
           utterance.rate = prosody.rate;
           utterance.pitch = prosody.pitch;
-          utterance.volume = 1;
+          utterance.volume = duckingVolumeRef.current;
           utterance.onend = () => {
             index += 1;
             if (index >= chunks.length) return finalize();
@@ -553,7 +685,7 @@ export default function App() {
         void startSpeaking();
       }
     },
-    []
+    [beginVoiceDucking, endVoiceDucking]
   );
 
   const playSpeech = useCallback(
@@ -579,6 +711,25 @@ export default function App() {
 
       setPlayingAudioId(msgId);
       setStatus('SPEAKING');
+      const token = ++speechTokenRef.current;
+      beginVoiceDucking('audio', token);
+      const voicePref = loadVoicePreference();
+      const lang = document.documentElement.lang || 'en';
+      if (voicePref.engine === 'kokoro' && !lang.startsWith('sw')) {
+        const spoke = await speakWithKokoro(text, voicePref, {
+          isCancelled: () => speechTokenRef.current !== token || isAudioMutedRef.current,
+          onAudio: (audio) => { audio.volume = duckingVolumeRef.current; currentAudioRef.current = audio; },
+        });
+        if (speechTokenRef.current !== token) return;
+        currentAudioRef.current = null;
+        if (spoke) {
+          endVoiceDucking();
+          setPlayingAudioId(null);
+          setStatus('IDLE');
+          return;
+        }
+        // Kokoro failed, fall through to provider and browser voice.
+      }
 
       try {
         const res = await fetch('/api/tts/speak', {
@@ -599,12 +750,14 @@ export default function App() {
           const audioBlob = await res.blob();
           const audioUrl = URL.createObjectURL(audioBlob);
           const audio = new Audio(audioUrl);
+          audio.volume = duckingVolumeRef.current;
           currentAudioRef.current = audio;
 
           audio.onended = () => {
             if (currentAudioRef.current === audio) {
               currentAudioRef.current = null;
             }
+            endVoiceDucking();
             setPlayingAudioId(null);
             setStatus('IDLE');
             URL.revokeObjectURL(audioUrl);
@@ -623,6 +776,7 @@ export default function App() {
             currentAudioRef.current = null;
             if (playErr?.name === 'NotAllowedError') {
               pendingAutoSpeakRef.current = { id: msgId, text };
+              endVoiceDucking();
               setPlayingAudioId(null);
               setStatus('IDLE');
               return;
@@ -635,7 +789,7 @@ export default function App() {
 
       fallbackWebSpeech(msgId, text);
     },
-    [fallbackWebSpeech, userFirstName]
+    [beginVoiceDucking, endVoiceDucking, fallbackWebSpeech, userFirstName]
   );
 
   useEffect(() => {
@@ -1300,6 +1454,23 @@ export default function App() {
 
     const lower = text.toLowerCase();
 
+    const voiceGender = parseVoiceGenderCommand(text);
+    if (voiceGender) {
+      setInputDirective('');
+      handleBargeIn();
+      setVoiceGender(voiceGender);
+      const reply = voiceGender === 'woman'
+        ? 'Done. I will use a woman voice now. You can change it anytime in Settings, or just tell me.'
+        : 'Done. I will use a man voice now. You can change it anytime in Settings, or just tell me.';
+      const msgId = `voice-${Date.now()}`;
+      setMessages((prev) => [...prev,
+        { id: `msg-${Date.now()}`, role: 'user', content: text, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) },
+        { id: msgId, role: 'assistant', content: reply, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), modelUsed: 'Voice Control' },
+      ]);
+      if (!isAudioMutedRef.current) playSpeech(msgId, reply);
+      return;
+    }
+
     if (
       /^(?:(?:hey\s+)?atlas[\s,]+)?(?:shut\s+up|be\s+quiet|quiet\s+down|stop\s+talking|stop\s+listening|mute\s+(?:the\s+)?mic|mic\s+off|go\s+to\s+sleep|silence)[.!?]*$/i.test(
         text
@@ -1373,7 +1544,7 @@ export default function App() {
     const understood = understandMessage(text, context);
     setLastIntent(understood.intent);
 
-    const guestAllowed = ['greeting', 'thanks', 'time', 'date', 'help', 'demo', 'briefing', 'focus', 'status', 'context'];
+    const guestAllowed = ['greeting', 'thanks', 'time', 'date', 'help', 'demo', 'briefing', 'focus', 'status', 'context', 'teach', 'reminder', 'offline'];
     if (guestDemo && authSession.user.provider !== 'google' && !guestAllowed.includes(understood.intent)) {
       setInputDirective('');
       setMessages((prev) => [...prev,
@@ -1381,6 +1552,76 @@ export default function App() {
         { id: `guest-${Date.now()}`, role: 'assistant', content: `${t(language, 'guestBanner')} ${t(language, 'guestNote')}`, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), modelUsed: 'guest-demo' },
       ]);
       return;
+    }
+
+    // Teach mode, reminders, offline guidance, and undo are local first.
+    const teachCommand = parseTeachCommand(text);
+    const reminderCommand = parseReminder(text);
+    const wantsUndo = /^(undo|undo that|undo last action|put it back)[.!?]*$/i.test(text.trim());
+    const wantsOffline = /\b(offline brain|work offline|ollama|no internet)\b/i.test(text);
+    const localReply = async (reply: string, modelUsed: string) => {
+      setInputDirective('');
+      const msgId = `local-${Date.now()}`;
+      setMessages((prev) => [...prev,
+        { id: `msg-${Date.now()}`, role: 'user', content: text, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) },
+        { id: msgId, role: 'assistant', content: reply, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), modelUsed },
+      ]);
+      showGesture('wave', 1800);
+      if (!isAudioMutedRef.current) playSpeech(msgId, reply);
+    };
+    if (teachCommand?.action === 'stop') {
+      saveTeachSession(null);
+      await localReply('Teach mode stopped. Good work. Say teach me and a topic whenever you want another lesson.', 'Teach mode');
+      return;
+    }
+    if (teachCommand?.action === 'progress') {
+      await localReply(teachProgress(loadTeachSession()), 'Teach mode');
+      return;
+    }
+    if (reminderCommand || isReminderListCommand(text)) {
+      if (isReminderListCommand(text)) {
+        await localReply(reminderListReply(loadReminders()), 'Reminders');
+      } else {
+        const added = addReminder(text);
+        await localReply(added ? reminderReply(added.reminder) : 'Tell me when, for example remind me in 20 minutes to drink water, or remind me tomorrow at 9am to call home.', 'Reminders');
+      }
+      return;
+    }
+    if (wantsOffline) {
+      let ollama = null;
+      try {
+        const res = await safeFetchJson<any>('/api/ollama/status', { method: 'GET' }, { timeoutMs: 4000, retries: 0 });
+        ollama = res.data?.ollama || null;
+      } catch { /* hosted copy cannot see this computer */ }
+      if (!ollama) ollama = await detectOllama();
+      await localReply(offlineGuidance({
+        online: typeof navigator === 'undefined' ? true : navigator.onLine,
+        provider: providerSettingsRef.current.provider,
+        ollama,
+        platform: typeof navigator !== 'undefined' ? navigator.platform : '',
+      }), 'Offline brain');
+      return;
+    }
+    if (wantsUndo) {
+      try {
+        const res = await safeFetchJson<any>('/api/undo', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }, { timeoutMs: 15000, retries: 0 });
+        const reply = res.data?.message || res.data?.undo?.message || 'Nothing to undo on this copy. Undo works in local Atlas for file and data actions.';
+        await localReply(res.data?.undo?.restoredCsv ? `${reply} The restored CSV is ready in the undo result.` : reply, 'Undo');
+      } catch {
+        await localReply('Undo needs local Atlas, where your files and data actions are recorded. Hosted Atlas cannot change files on your computer.', 'Undo');
+      }
+      return;
+    }
+    let outgoingCommand = understood.command;
+    if (teachCommand && ['start', 'next', 'quiz'].includes(teachCommand.action)) {
+      let session = loadTeachSession();
+      if (teachCommand.action === 'start' || !session) {
+        session = createTeachSession(teachCommand.topic || session?.topic || 'software engineering');
+      } else if (teachCommand.action === 'next') {
+        session = advanceTeachSession(session);
+      }
+      saveTeachSession(session);
+      outgoingCommand = teachPrompt(session, teachCommand.action as 'start' | 'next' | 'quiz');
     }
 
     if (typeof navigator !== 'undefined' && !navigator.onLine && !['greeting', 'thanks', 'time', 'date'].includes(understood.intent)) {
@@ -1433,12 +1674,13 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          message: understood.command,
+          message: outgoingCommand,
           originalMessage: text,
           history,
           context: { summary: context.summary, lastIntent: understood.intent, lastUserGoal: context.lastUserGoal },
           deviceCoords,
           userFirstName,
+          authToken: authTokenRef.current,
           atlasModel,
           screenFrame: activeFrame,
           permissions,
@@ -1609,7 +1851,7 @@ export default function App() {
 
   // Shared Drawer Content (Feed, Controls, Skills, Settings)
   const renderDrawerBody = (maxHeightClass: string) => (
-    <>
+    <Suspense fallback={<p className="text-xs font-mono text-slate-400 p-4">Loading panel...</p>}>
       <div className="px-3 pt-2.5 pb-2 flex items-center gap-1 border-b border-cyan-500/15">
         {(
           [
@@ -1995,6 +2237,7 @@ export default function App() {
               authSession={authSession}
               onSpeak={(text) => { setIsAudioMuted(false); void playSpeech('connection-update', text); }}
             />
+            <DownloadAtlas compact />
             <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between">
               <span className="text-slate-300">Default provider</span>
               <select
@@ -2145,7 +2388,7 @@ export default function App() {
           </div>
         )}
       </div>
-    </>
+    </Suspense>
   );
 
   if (!authReady) {
@@ -2205,6 +2448,7 @@ export default function App() {
         </div>
       )}
       {showTour && (
+        <Suspense fallback={null}>
         <OnboardingTour
           language={language}
           onDone={() => {
@@ -2214,6 +2458,7 @@ export default function App() {
             savePreferences(next);
           }}
         />
+        </Suspense>
       )}
       <video ref={screenVideoRef} muted playsInline className={isScreenSharing ? 'fixed bottom-24 right-4 z-50 w-56 max-w-[60vw] rounded-2xl border border-cyan-400/50 shadow-2xl bg-black' : 'hidden'} />
       <input
@@ -2890,7 +3135,8 @@ export default function App() {
         </>
       )}
 
-      {/* Modals for Shell & Long-Term Memory */}
+      {/* Modals for Shell & Long-Term Memory, loaded on demand */}
+      <Suspense fallback={null}>
       <TerminalDrawer
         isOpen={isTerminalOpen}
         onClose={() => setIsTerminalOpen(false)}
@@ -2962,6 +3208,7 @@ export default function App() {
         onComplete={() => handleSavePermissions(permissions, safeMode, true)}
         onClose={() => setIsPermissionsOpen(false)}
       />
+      </Suspense>
 
       {/* Safe Mode Confirmation Gate Modal */}
       <ConfirmActionModal
