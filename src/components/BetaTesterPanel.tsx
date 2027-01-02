@@ -23,7 +23,7 @@ export function BetaTesterPanel({ onRunDemo, onSendDirective }: BetaTesterPanelP
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name, email, useCase, platform }),
     });
-    setNote(res.ok ? 'Saved on this computer. Thank you for testing Atlas.' : res.error || 'Could not save beta interest.');
+    setNote(res.ok ? (res.data?.message || 'Saved. Thank you for testing Atlas.') : res.error || 'Could not save beta interest.');
     if (res.ok) { setName(''); setEmail(''); setUseCase(''); setPlatform(''); }
   };
 
@@ -35,7 +35,7 @@ export function BetaTesterPanel({ onRunDemo, onSendDirective }: BetaTesterPanelP
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ kind: 'idea', text: feedback.trim(), context: 'beta tester page' }),
     });
-    setNote(res.ok ? 'Feedback saved. Atlas will use it as a lesson.' : res.error || 'Could not save feedback.');
+    setNote(res.ok ? (res.data?.message || 'Feedback saved.') : res.error || 'Could not save feedback.');
     if (res.ok) setFeedback('');
   };
 
@@ -64,13 +64,13 @@ export function BetaTesterPanel({ onRunDemo, onSendDirective }: BetaTesterPanelP
       </div>
 
       <form onSubmit={joinBeta} className="bg-slate-900/70 border border-slate-800 rounded-xl p-3 space-y-2">
-        <div className="text-slate-200 font-bold">Join the beta list on this computer</div>
+        <div className="text-slate-200 font-bold">Join the beta list</div>
         <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name, optional" />
         <input className={inputClass} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email, optional" type="email" />
         <input className={inputClass} value={platform} onChange={(e) => setPlatform(e.target.value)} placeholder="Computer, for example Windows, Mac, Chromebook" />
         <textarea className={inputClass} value={useCase} onChange={(e) => setUseCase(e.target.value)} placeholder="What would you like Atlas to help with?" rows={3} />
         <button type="submit" className="px-2.5 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold cursor-pointer">Save beta interest</button>
-        <p className="text-[10px] text-slate-500">Saved locally unless you choose to send it to the Atlas team.</p>
+        <p className="text-[10px] text-slate-500">Submitting saves these details for beta follow up. On your own computer they stay local. On the hosted copy they are stored only when the durable store is configured, and Atlas tells you either way.</p>
       </form>
 
       <form onSubmit={sendFeedback} className="bg-slate-900/70 border border-slate-800 rounded-xl p-3 space-y-2">

@@ -12,6 +12,7 @@ import {
 } from '../services/pluginRegistry';
 import { clearCrashLog, loadCrashLog } from '../services/crashReporting';
 import { fetchAdminStats, type AdminStats } from '../services/accounts';
+import { loadReminders, loadTeachSession, reminderListReply, teachProgress } from '../services/atlasPerfect';
 import type { AuthSession } from '../types';
 
 interface Props {
@@ -60,6 +61,9 @@ export const AtlasExtrasPanel: React.FC<Props> = ({
   const [statsError, setStatsError] = useState('');
   const [adminToken, setAdminToken] = useState('');
   const crashCount = loadCrashLog().length;
+  const [undoResult, setUndoResult] = useState('');
+  const teachSession = loadTeachSession();
+  const reminders = loadReminders();
 
   const setPref = (patch: Partial<AtlasPreferences>) => onPreferencesChange({ ...preferences, ...patch });
 
@@ -86,6 +90,54 @@ export const AtlasExtrasPanel: React.FC<Props> = ({
         {offlineQueueCount > 0 && (
           <p className="text-amber-300">{offlineQueueCount} {t(language, 'offlineQueued')}</p>
         )}
+      </section>
+
+      <section className="bg-slate-900/70 border border-slate-800 rounded-xl p-3 space-y-2" aria-label="Teach reminders undo offline">
+        <h3 className="text-slate-100">Teach, reminders, undo, offline</h3>
+        <p className="text-[11px] text-slate-400 leading-relaxed">{teachProgress(teachSession)}</p>
+        <div className="grid grid-cols-2 gap-2">
+          <button type="button" onClick={() => onUsePrompt('Teach me software engineering')} className="py-1.5 rounded-lg bg-cyan-950/60 border border-cyan-500/30 text-cyan-200 cursor-pointer">Teach me</button>
+          <button type="button" onClick={() => onUsePrompt('Quiz me')} className="py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-200 cursor-pointer">Quiz me</button>
+          <button type="button" onClick={() => onUsePrompt('Remind me in 20 minutes to take a break')} className="py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-200 cursor-pointer">Set reminder</button>
+          <button type="button" onClick={() => onUsePrompt('How does the offline brain work?')} className="py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-200 cursor-pointer">Offline brain</button>
+        </div>
+        <p className="text-[11px] text-slate-400 leading-relaxed">{reminderListReply(reminders)}</p>
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            className="py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-200 cursor-pointer"
+            onClick={async () => {
+              try {
+                if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+                  const permission = await Notification.requestPermission();
+                  setUndoResult(permission === 'granted' ? 'Reminder notifications on for this device.' : 'Notifications stay off. Atlas will still speak reminders while open.');
+                } else {
+                  setUndoResult(typeof Notification !== 'undefined' && Notification.permission === 'granted'
+                    ? 'Reminder notifications are already on.'
+                    : 'Notifications are blocked in the browser. Atlas will still speak reminders while open.');
+                }
+              } catch { setUndoResult('Atlas will speak reminders while open.'); }
+            }}
+          >
+            Reminder alerts
+          </button>
+          <button
+            type="button"
+            className="py-1.5 rounded-lg bg-amber-950/60 border border-amber-500/30 text-amber-200 cursor-pointer"
+            onClick={async () => {
+              try {
+                const res = await fetch('/api/undo', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+                const data = await res.json().catch(() => ({}));
+                setUndoResult(data.message || data.undo?.message || 'Nothing to undo on this copy.');
+              } catch {
+                setUndoResult('Undo needs local Atlas, where file and data actions are recorded.');
+              }
+            }}
+          >
+            Undo last action
+          </button>
+        </div>
+        {undoResult && <p className="text-[11px] text-slate-300 leading-relaxed" role="status">{undoResult}</p>}
       </section>
 
       <section className="bg-slate-900/70 border border-slate-800 rounded-xl p-3 space-y-2" aria-label={t(language, 'templates')}>

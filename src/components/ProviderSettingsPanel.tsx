@@ -9,6 +9,9 @@ import {
 } from '../services/providerSettings';
 import { describeVoice, loadVoices, pickNaturalVoice, preferredVoiceName, rankVoices, savePreferredVoice } from '../services/naturalSpeech';
 import { ATLAS_BUILD_VERSION, clearAppCachesAndReload, fetchServerVersion, isNewerVersion } from '../services/appUpdate';
+import { loadVoiceDuckingEnabled, saveVoiceDuckingEnabled } from '../services/voiceDucking';
+import { detectOllama, offlineGuidance } from '../services/atlasPerfect';
+import { KOKORO_VOICES, isKokoroReady, loadVoicePreference, onKokoroStatus, saveVoicePreference, type VoiceGender, type VoicePreference } from '../services/kokoroVoice';
 
 interface Props {
   settings: ProviderSettings;
@@ -26,12 +29,19 @@ export const ProviderSettingsPanel: React.FC<Props> = ({ settings, authToken, si
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [voiceName, setVoiceName] = useState(preferredVoiceName());
   const [serverVersion, setServerVersion] = useState<string | null>(null);
+  const [voicePref, setVoicePref] = useState<VoicePreference>(() => loadVoicePreference());
+  const [duckingEnabled, setDuckingEnabled] = useState(() => loadVoiceDuckingEnabled());
+  const [ollamaStatus, setOllamaStatus] = useState('');
+  const [kokoroStatus, setKokoroStatus] = useState(isKokoroReady() ? 'Kokoro voice ready. It runs free on this device.' : 'Kokoro is free and runs on this device. First use downloads the voice once, then it stays cached.');
 
   useEffect(() => {
     let alive = true;
     void loadVoices().then((loaded) => { if (alive) setVoices(rankVoices(loaded)); });
     void fetchServerVersion().then((version) => { if (alive) setServerVersion(version); });
-    return () => { alive = false; };
+    const offStatus = onKokoroStatus((status) => { if (alive) setKokoroStatus(status); });
+    const onPref = (event: Event) => { if (alive) setVoicePref((event as CustomEvent<VoicePreference>).detail); };
+    window.addEventListener('atlas-voice-preference', onPref);
+    return () => { alive = false; offStatus(); window.removeEventListener('atlas-voice-preference', onPref); };
   }, []);
 
   const activeVoice = voices.find((v) => v.name === voiceName) || pickNaturalVoice(voices);
@@ -114,7 +124,7 @@ export const ProviderSettingsPanel: React.FC<Props> = ({ settings, authToken, si
         <span className="text-[10px] text-emerald-300">No key needed to start</span>
       </div>
       <p className="text-[10px] leading-relaxed text-slate-400">
-        Atlas works instantly with no key, and voice uses your browser speech. Most people should
+        Atlas works instantly with no key, and voice uses free Kokoro on this device. Most people should
         choose Atlas Cloud and just sign in, or Ollama on this computer. Bringing your own key is
         advanced only. A pasted key is stored only in this browser on this device. It is never
         committed, never synced, and Atlas does not store or log it.
@@ -161,16 +171,16 @@ export const ProviderSettingsPanel: React.FC<Props> = ({ settings, authToken, si
         <>
           <p className="text-[10px] leading-relaxed text-slate-400">
             {signedIn
-              ? 'You are signed in. Atlas Cloud handles the AI for you. No key to paste.'
+              ? 'You are signed in. Free Cloudflare Workers AI handles the answers for you. No key to paste.'
               : 'Sign in to Atlas to use Atlas Cloud. No key to paste. Local mode keeps working until you do.'}
           </p>
           <label className="block space-y-1">
-            <span className="text-[11px] text-slate-300">Atlas Cloud address</span>
+            <span className="text-[11px] text-slate-300">Atlas Cloud address, optional. Leave empty on the hosted Atlas site.</span>
             <input
               type="text"
               value={draft.cloudUrl}
               onChange={(e) => update({ cloudUrl: e.target.value })}
-              placeholder="https://your-atlas-cloud.example.com"
+              placeholder="Empty means this Atlas site"
               autoComplete="off"
               spellCheck={false}
               className={inputClass}
@@ -222,9 +232,106 @@ export const ProviderSettingsPanel: React.FC<Props> = ({ settings, authToken, si
       )}
 
       <p className="text-[10px] text-slate-400">{option.voiceNote}</p>
+      <div className="space-y-1.5 rounded-lg border border-slate-800 bg-slate-950/60 p-2">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] text-slate-200">Offline brain, Ollama</span>
+          <button
+            type="button"
+            className="px-2 py-1 rounded-lg bg-cyan-950/60 border border-cyan-500/30 text-cyan-200 text-[10px] cursor-pointer"
+            onClick={async () => {
+              setOllamaStatus('Checking this computer for Ollama...');
+              let ollama = null;
+              try {
+                const res = await fetch('/api/ollama/status');
+                const data = await res.json().catch(() => ({}));
+                ollama = data.ollama || null;
+              } catch { /* hosted copy */ }
+              if (!ollama) ollama = await detectOllama(draft.baseUrl || 'http://localhost:11434');
+              setOllamaStatus(offlineGuidance({
+                online: navigator.onLine,
+                provider: draft.provider,
+                ollama,
+                platform: navigator.platform,
+              }));
+            }}
+          >
+            Check Ollama
+          </button>
+        </div>
+        <p className="text-[10px] leading-relaxed text-slate-400">
+          {ollamaStatus || 'Free offline answers after a one time model download. No key. Atlas can check if Ollama is already running.'}
+        </p>
+      </div>
+
+      <div className="space-y-1.5">
+        <span className="text-[11px] text-slate-300">Atlas voice, free Kokoro</span>
+        <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="Atlas voice, woman or man">
+          {(['woman', 'man'] as VoiceGender[]).map((gender) => (
+            <button
+              key={gender}
+              type="button"
+              aria-pressed={voicePref.gender === gender}
+              onClick={() => {
+                const next = saveVoicePreference({ engine: 'kokoro', gender, voiceId: gender === 'man' ? 'am_michael' : 'af_heart' });
+                setVoicePref(next);
+                setResult({ ok: true, text: gender === 'woman' ? 'Woman voice saved for your account. Tap Test voice to hear it.' : 'Man voice saved for your account. Tap Test voice to hear it.' });
+              }}
+              className={voicePref.gender === gender ? 'py-2 px-2 rounded-lg bg-cyan-950/70 border border-cyan-400/60 text-cyan-100 text-[11px] cursor-pointer' : 'py-2 px-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-300 text-[11px] cursor-pointer'}
+            >
+              {gender === 'woman' ? 'Woman voice' : 'Man voice'}
+            </button>
+          ))}
+        </div>
+        <select
+          aria-label="Kokoro voice"
+          value={voicePref.voiceId}
+          onChange={(e) => {
+            const chosen = KOKORO_VOICES.find((v) => v.id === e.target.value);
+            if (!chosen) return;
+            const next = saveVoicePreference({ engine: 'kokoro', gender: chosen.gender, voiceId: chosen.id });
+            setVoicePref(next);
+            setResult({ ok: true, text: `${chosen.label} voice saved for your account. Tap Test voice to hear it.` });
+          }}
+          className={inputClass}
+        >
+          <optgroup label="Woman voices">
+            {KOKORO_VOICES.filter((v) => v.gender === 'woman').map((v) => <option key={v.id} value={v.id}>{v.label}, woman. {v.note}</option>)}
+          </optgroup>
+          <optgroup label="Man voices">
+            {KOKORO_VOICES.filter((v) => v.gender === 'man').map((v) => <option key={v.id} value={v.id}>{v.label}, man. {v.note}</option>)}
+          </optgroup>
+        </select>
+        <select
+          aria-label="Voice engine"
+          value={voicePref.engine}
+          onChange={(e) => {
+            const next = saveVoicePreference({ ...voicePref, engine: e.target.value === 'browser' ? 'browser' : 'kokoro' });
+            setVoicePref(next);
+            setResult({ ok: true, text: next.engine === 'kokoro' ? 'Kokoro voice on. Free, no key, runs on this device.' : 'Browser voice on. Kokoro stays saved for when you want it.' });
+          }}
+          className={inputClass}
+        >
+          <option value="kokoro">Kokoro natural voice, free, recommended</option>
+          <option value="browser">Browser voice, fallback</option>
+        </select>
+        <span className="block text-[10px] text-slate-500">{kokoroStatus} Your choice sticks to your signed in account. You can also say, change your voice to a man, or change your voice to a woman.</span>
+        <button
+          type="button"
+          aria-pressed={duckingEnabled}
+          onClick={() => {
+            const next = saveVoiceDuckingEnabled(!duckingEnabled);
+            setDuckingEnabled(next);
+            setResult({ ok: true, text: next ? 'Voice ducking on. Atlas will lower its voice when you talk or noise rises, pause if it stays loud, then resume when quiet.' : 'Voice ducking off. Atlas will keep speaking at full volume.' });
+          }}
+          className={duckingEnabled ? 'w-full py-2 px-2 rounded-lg bg-cyan-950/70 border border-cyan-400/60 text-cyan-100 text-[11px] cursor-pointer text-left' : 'w-full py-2 px-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-300 text-[11px] cursor-pointer text-left'}
+        >
+          Lower Atlas voice when I talk: {duckingEnabled ? 'On' : 'Off'}
+        </button>
+        <span className="block text-[10px] text-slate-500">Uses the microphone only when permission is already granted. It never asks just for ducking. Clear sustained speech stops Atlas so you can take over.</span>
+      </div>
 
       <label className="block space-y-1">
-        <span className="text-[11px] text-slate-300">Atlas voice</span>
+        <span className="text-[11px] text-slate-300">Browser fallback voice</span>
         <select
           value={voiceName}
           onChange={(e) => { setVoiceName(e.target.value); savePreferredVoice(e.target.value); setResult({ ok: true, text: e.target.value ? `Voice saved. Atlas will use ${e.target.value}. Tap Test voice to hear it.` : 'Voice saved. Atlas will pick the most natural voice it can find.' }); }}

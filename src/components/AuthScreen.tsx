@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { motion } from 'motion/react';
 import { AlertCircle, ShieldCheck, ArrowRight } from 'lucide-react';
 import { AtlasRobotAvatar } from './AtlasRobotAvatar';
+import { DownloadAtlas } from './DownloadAtlas';
 import { authService } from '../services/authService';
 import { authConfigured, hasAccountConsent, saveAccountConsent } from '../services/accounts';
 import { t, type AtlasLanguage } from '../services/i18n';
@@ -151,6 +152,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated, onGuest
           <span>{required ? 'Account required for hosted Atlas' : 'Optional cloud sync'}</span>
         </div>
       </motion.div>
+      <DownloadAtlas />
     </div>
   );
 };
