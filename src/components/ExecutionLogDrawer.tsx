@@ -163,7 +163,7 @@ export const ExecutionLogDrawer: React.FC<ExecutionLogDrawerProps> = ({
                 <Sparkles className="w-6 h-6 text-cyan-500/40 mb-2" />
                 <p className="text-xs font-mono">No tool executions recorded yet.</p>
                 <p className="text-[11px] text-slate-600 mt-1">
-                  Every Gemini function call and Desktop Bridge command appears here in real time.
+                  Every Atlas tool call and Desktop Bridge command appears here in real time.
                 </p>
               </div>
             ) : (

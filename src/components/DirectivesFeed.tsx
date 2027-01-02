@@ -399,7 +399,7 @@ export const DirectivesFeed: React.FC<DirectivesFeedProps> = ({
               <div className="mt-2.5 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[10px] font-mono text-slate-400">
                 <div className="flex items-center space-x-2">
                   <span className="text-cyan-500">
-                    {msg.modelUsed ? `Model: ${msg.modelUsed}` : 'Gemini 4 Hydrogen'}
+                    {msg.modelUsed ? `Model: ${msg.modelUsed}` : 'Atlas'}
                   </span>
                 </div>
                 <button
