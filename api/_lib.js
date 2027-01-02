@@ -2,6 +2,38 @@ export function send(res, body, status = 200) {
   res.setHeader('Cache-Control', 'no-store');
   res.status(status).json(body);
 }
+
+// Small retry for transient provider failures. Validation and auth
+// errors are not retried.
+export async function fetchWithRetry(url, init = {}, timeoutMs = 35000) {
+  let lastError = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, { ...init, signal: controller.signal });
+      if (res.ok || ![408, 429, 500, 502, 503, 504].includes(res.status) || attempt === 1) return res;
+      lastError = new Error(`Provider request failed (${res.status}).`);
+    } catch (err) {
+      lastError = err?.name === 'AbortError' ? new Error('Provider request timed out.') : err;
+      if (attempt === 1) throw lastError;
+    } finally { clearTimeout(timer); }
+    await new Promise((resolve) => setTimeout(resolve, 450 + Math.floor(Math.random() * 250)));
+  }
+  throw lastError;
+}
+export function normalizeSpeech(input) {
+  let text = String(input || '').trim().replace(/\s+/g, ' ');
+  text = text.replace(/^(hey|hi|hello|okay|ok)\s+atlas[\s,]+/i, '');
+  text = text.replace(/^(um+|uh+|well|so)[\s,]+/i, '');
+  text = text.replace(/^(please\s+)?(can|could|would|will)\s+you\s+(please\s+)?/i, '');
+  text = text.replace(/^help\s+me\s+(to\s+)?/i, '');
+  text = text.replace(/\b(tidy up|clean up|sort out)\b/gi, 'organize');
+  text = text.replace(/\bshow me (a |the )?demo\b/gi, 'run demo');
+  text = text.replace(/\bgive me (a |the )?(morning |daily )?briefing\b/gi, 'activate morning briefing');
+  return text.trim();
+}
+
 export const hostedNote = 'CPU and RAM for your computer need Atlas running locally on that computer. This hosted copy on Vercel cannot see your Chromebook.';
 export function hostedSystem() {
   return {
@@ -75,16 +107,14 @@ export function demoResult() {
 // never include key values. With nothing configured, hosted Atlas answers
 // in local mode.
 const HOSTED_PROVIDERS = {
-  gemini: { label: 'Google Gemini', keyEnv: 'GEMINI_API_KEY', modelEnv: 'GEMINI_MODEL', def: 'gemini-2.5-flash' },
   openai: { label: 'OpenAI', keyEnv: 'OPENAI_API_KEY', modelEnv: 'OPENAI_MODEL', def: 'gpt-4o-mini', base: 'https://api.openai.com/v1' },
-  anthropic: { label: 'Anthropic Claude', keyEnv: 'ANTHROPIC_API_KEY', modelEnv: 'ANTHROPIC_MODEL', def: 'claude-3-5-sonnet-latest', base: 'https://api.anthropic.com/v1' },
+  anthropic: { label: 'Claude', keyEnv: 'ANTHROPIC_API_KEY', modelEnv: 'ANTHROPIC_MODEL', def: 'claude-3-5-sonnet-latest', base: 'https://api.anthropic.com/v1' },
   openrouter: { label: 'OpenRouter', keyEnv: 'OPENROUTER_API_KEY', modelEnv: 'OPENROUTER_MODEL', def: 'openai/gpt-4o-mini', base: 'https://openrouter.ai/api/v1' },
-  groq: { label: 'Groq', keyEnv: 'GROQ_API_KEY', modelEnv: 'GROQ_MODEL', def: 'llama-3.3-70b-versatile', base: 'https://api.groq.com/openai/v1' },
   ollama: { label: 'Ollama (local)', keyEnv: null, modelEnv: 'OLLAMA_MODEL', def: 'llama3.1', base: 'http://localhost:11434/v1' },
 };
 const envOf = (name) => String(process.env[name] || '').trim();
 export function hostedProviderStatus() {
-  const aliases = { claude: 'anthropic', google: 'gemini', none: 'local', offline: 'local' };
+  const aliases = { claude: 'anthropic', none: 'local', offline: 'local' };
   let selected = envOf('ATLAS_PROVIDER').toLowerCase();
   selected = aliases[selected] || selected;
   if (!selected || (!HOSTED_PROVIDERS[selected] && selected !== 'local')) {
@@ -97,7 +127,8 @@ export function hostedProviderStatus() {
     configured: selected === 'local' ? true : selected === 'ollama' ? true : Boolean(envOf(def.keyEnv)),
     model: def ? envOf('ATLAS_MODEL') || envOf(def.modelEnv) || def.def : 'local-mode',
     localFallback: true,
-    note: 'Keys are read from server environment variables only. Atlas never returns or logs key values. Ollama needs Atlas running on the same computer as Ollama, so it does not work from a hosted copy.',
+    providersAvailable: ['OpenAI', 'Atlas Cloud', 'OpenRouter', 'Claude', 'Ollama', 'Local'],
+    note: 'Providers are OpenAI, Atlas Cloud, OpenRouter, Claude, Ollama, and local mode. Keys are read from server environment variables only. Ollama needs Atlas running on the same computer as Ollama.',
     providers: Object.entries(HOSTED_PROVIDERS).map(([id, d]) => ({
       id, label: d.label, selected: id === selected,
       configured: id === 'ollama' ? selected === 'ollama' : Boolean(envOf(d.keyEnv)),
@@ -106,8 +137,8 @@ export function hostedProviderStatus() {
     })),
   };
 }
-export async function hostedProviderChat(message, title, override = null) {
-  const aliases = { claude: 'anthropic', google: 'gemini' };
+export async function hostedProviderChat(message, title, override = null, history = [], contextSummary = '') {
+  const aliases = { claude: 'anthropic' };
   const requested = override?.provider ? (aliases[String(override.provider).toLowerCase()] || String(override.provider).toLowerCase()) : null;
   const status = hostedProviderStatus();
   const id = requested && HOSTED_PROVIDERS[requested] ? requested : status.selected;
@@ -117,24 +148,13 @@ export async function hostedProviderChat(message, title, override = null) {
   const model = String(override?.model || '').trim().slice(0, 200) || envOf('ATLAS_MODEL') || envOf(def.modelEnv) || def.def;
   if (def.keyEnv && !key) throw new Error(`${def.label} is selected but no key was provided. Paste your key in Atlas Settings, or set ${def.keyEnv} in the server environment. Falling back to local mode.`);
   if (id === 'ollama') throw new Error('Ollama runs on your own computer, so a hosted Atlas copy cannot reach it. Run Atlas locally with Ollama, or choose a cloud provider here. Falling back to local mode.');
-  const system = `You are Atlas, a desktop AI assistant. Address the user as '${title}'. Be clear, brief, and honest about limits. This hosted copy cannot control the user's computer. Local Atlas can, with approval gates.`;
-  if (id === 'gemini') {
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: [{ text: message }] }], generationConfig: { maxOutputTokens: 1024 } }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(`Provider request failed (${res.status}). Falling back to local mode.`);
-    const reply = (data.candidates?.[0]?.content?.parts || []).map((part) => part.text || '').join('\n').trim();
-    if (!reply) throw new Error('Provider returned an empty reply. Falling back to local mode.');
-    return { reply, provider: id, model };
-  }
+  const system = `You are Atlas, a desktop AI assistant for anybody who uses the internet. Address the user as '${title}'. Be clear, brief, and honest about limits. This hosted copy cannot control the user's computer. Local Atlas can, with approval gates.${contextSummary ? ` Context: ${String(contextSummary).slice(0, 1000)}` : ''}`;
+  const turns = (Array.isArray(history) ? history : []).slice(-10).filter((h) => String(h?.content || '').trim()).map((h) => ({ role: h.role === 'assistant' ? 'assistant' : 'user', content: String(h.content).slice(0, 2000) }));
   if (id === 'anthropic') {
-    const res = await fetch(`${def.base}/messages`, {
+    const res = await fetchWithRetry(`${def.base}/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model, max_tokens: 1024, system, messages: [{ role: 'user', content: message }] }),
+      body: JSON.stringify({ model, max_tokens: 1024, system, messages: [...turns, { role: 'user', content: message }] }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(`Provider request failed (${res.status}). Falling back to local mode.`);
@@ -142,10 +162,10 @@ export async function hostedProviderChat(message, title, override = null) {
     if (!reply) throw new Error('Provider returned an empty reply. Falling back to local mode.');
     return { reply, provider: id, model };
   }
-  const res = await fetch(`${def.base}/chat/completions`, {
+  const res = await fetchWithRetry(`${def.base}/chat/completions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-    body: JSON.stringify({ model, max_tokens: 1024, messages: [{ role: 'system', content: system }, { role: 'user', content: message }] }),
+    body: JSON.stringify({ model, max_tokens: 1024, messages: [{ role: 'system', content: system }, ...turns, { role: 'user', content: message }] }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(`Provider request failed (${res.status}). Falling back to local mode.`);
@@ -174,7 +194,7 @@ export async function cloudProxy(pathname, settings, body) {
     throw new Error('Atlas Cloud address must use https, so sign in details stay private.');
   }
   const token = String(settings?.authToken || settings?.accessCode || '').trim();
-  const res = await fetch(`${raw}${pathname}`, {
+  const res = await fetchWithRetry(`${raw}${pathname}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     body: JSON.stringify(body),
@@ -219,7 +239,7 @@ export function betaInfo() {
 // Vision through any hosted provider with a server key or a bring your
 // own key sent for this request only.
 export async function hostedProviderVision({ imageBase64, mimeType, prompt, override = null }) {
-  const aliases = { claude: 'anthropic', google: 'gemini' };
+  const aliases = { claude: 'anthropic' };
   const requested = override?.provider ? (aliases[String(override.provider).toLowerCase()] || String(override.provider).toLowerCase()) : null;
   const status = hostedProviderStatus();
   const id = requested && HOSTED_PROVIDERS[requested] ? requested : status.selected;
@@ -228,23 +248,11 @@ export async function hostedProviderVision({ imageBase64, mimeType, prompt, over
   const def = HOSTED_PROVIDERS[id];
   const key = String(override?.apiKey || '').trim().slice(0, 500) || (def.keyEnv ? envOf(def.keyEnv) : '');
   if (def.keyEnv && !key) throw new Error(`${def.label} vision needs a key in Settings or the server environment.`);
-  const visionDefaults = { gemini: 'gemini-2.5-flash', openai: 'gpt-4o-mini', anthropic: 'claude-3-5-sonnet-latest', openrouter: 'openai/gpt-4o-mini', groq: 'meta-llama/llama-4-scout-17b-16e-instruct' };
+  const visionDefaults = { openai: 'gpt-4o-mini', anthropic: 'claude-3-5-sonnet-latest', openrouter: 'openai/gpt-4o-mini' };
   const model = envOf('ATLAS_VISION_MODEL') || visionDefaults[id] || def.def;
   const base64 = String(imageBase64 || '').replace(/^data:image\/\w+;base64,/, '');
-  if (id === 'gemini') {
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify({ contents: [{ role: 'user', parts: [{ inlineData: { mimeType, data: base64 } }, { text: prompt }] }], generationConfig: { maxOutputTokens: 700 } }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(`Vision provider request failed (${res.status}).`);
-    const analysis = (data.candidates?.[0]?.content?.parts || []).map((part) => part.text || '').join('\n').trim();
-    if (!analysis) throw new Error('Vision provider returned an empty analysis.');
-    return { analysis, provider: id, model };
-  }
   if (id === 'anthropic') {
-    const res = await fetch(`${def.base}/messages`, {
+    const res = await fetchWithRetry(`${def.base}/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
       body: JSON.stringify({ model, max_tokens: 700, messages: [{ role: 'user', content: [
@@ -258,7 +266,7 @@ export async function hostedProviderVision({ imageBase64, mimeType, prompt, over
     if (!analysis) throw new Error('Vision provider returned an empty analysis.');
     return { analysis, provider: id, model };
   }
-  const res = await fetch(`${def.base}/chat/completions`, {
+  const res = await fetchWithRetry(`${def.base}/chat/completions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
     body: JSON.stringify({ model, max_tokens: 700, messages: [{ role: 'user', content: [
