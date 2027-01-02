@@ -1,6 +1,8 @@
 # Atlas
 
-Atlas is a desktop AI assistant you talk to at your computer. Speak to the desktop mic. Atlas listens, does the work, and talks back.
+Atlas is all of Iron Man's AIs in one. JARVIS for voice, house, and desktop control. Vision for reasoning and computer vision. FRIDAY for fast help while you work. Workshop helpers for small background tasks. One brain, many hands.
+
+Speak to the desktop mic. Atlas listens, sees the screen, uses mouse and keyboard like a person, does the work, and talks back. No Chrome extension.
 
 ## Use Atlas right away
 
@@ -52,10 +54,36 @@ npm run package
 ## What Atlas does
 
 - Voice in and voice out at the desktop, with push to talk and optional wake word.
-- File organization, app launching, system controls, and code help.
+- Computer use: screen capture, mouse move and click, keyboard typing and keys, open apps and browser. Atlas acts like a person at the computer.
+- Files: organize preview first, then approved moves into category folders. Nothing is deleted by organize.
+- Email: draft helper with a mailto link. Atlas does not send email without your approval in your mail app.
+- Data jobs: CSV clean, dedupe, validation, and annotation queue export for processing, cleaning, labelling, entry, AI evaluation, and QA work.
+- Code help in any language, system controls, briefing, focus timer, and computer vision.
 - Market analysis help. You approve every trade. Atlas does not place trades for you.
-- Safe mode approvals before risky actions.
 - Local first use. Cloud sign in and AI keys are optional.
+
+## Architecture
+
+Atlas has three parts. The face is this app, hosted on Vercel or run locally. The brain is the local server in `server.ts`, with optional Gemini for full AI answers. The hands are the local computer use core in `src/services/computerUse.ts`.
+
+Permission tiers keep you in control. Read actions, like status, file preview, data checks, and email drafts, need no approval. Act actions, like screen capture, mouse, keyboard, and opening apps, need your approval. Destructive actions, like moving files, need approval and a preview first. Every action is written to an audit log at `~/.atlas/audit.jsonl`. Say emergency stop, or tap Emergency Stop, to block computer actions at once. Say resume Atlas to release it.
+
+Honest platform limits. Full computer control needs Atlas running locally on Windows, macOS, or full Linux. On Linux, install `xdotool` for mouse and keyboard, plus `scrot` or `grim` for screen capture. On macOS, install `cliclick` for mouse control and allow accessibility and screen recording. ChromeOS blocks a Linux container from controlling the whole desktop, so files, data tools, and drafts work there, but full mouse, keyboard, and screen control does not. The hosted Vercel copy cannot see or control your computer at all. Atlas says this plainly instead of faking it.
+
+## Computer and data API
+
+Local server endpoints:
+
+```text
+GET  /api/computer/status
+POST /api/computer/action   { "action": "mouse_click", "args": { "x": 100, "y": 200 }, "approved": true }
+POST /api/computer/stop     { "stop": true }
+GET  /api/computer/audit
+POST /api/email/draft       { "to": "a@b.com", "subject": "Hello", "purpose": "Thank them and confirm Friday." }
+POST /api/data/csv          { "operation": "clean", "csv": "name,email\nDivine,divine@example.com" }
+```
+
+CSV operations are `clean`, `validate`, and `annotate`. Validate accepts `requiredColumns`. Annotate accepts `labels` and exports `atlas_label` and `atlas_status` columns.
 
 ## Hosted on Vercel
 

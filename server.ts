@@ -22,6 +22,16 @@ import {
   openUrlNative,
   undoLastOsAction,
 } from './src/services/osControl.ts';
+import {
+  annotateQueue,
+  cleanCsv,
+  computerUseStatus,
+  executeComputerAction,
+  getAuditLog,
+  setEmergencyStop,
+  validateCsv,
+  type ComputerAction,
+} from './src/services/computerUse.ts';
 import type {
   BridgeHandshakePayload,
   DailyReflection,
@@ -2671,6 +2681,46 @@ async function handleLocalFeature(message: string, title: string): Promise<any |
     const reply = `Computer vision is ready, ${title}. Tap Computer Vision to start the camera or screen share, allow permission, then tap Analyze. Local mode confirms capture and shows the preview. Full object and text reading needs a Gemini key.`;
     return { reply, vision: { ready: true, localMode: !apiKey }, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
   }
+  if (/(emergency stop|stop atlas|halt atlas)/.test(lower)) {
+    setEmergencyStop(true);
+    const reply = `Emergency stop on, ${title}. Computer actions are blocked. Say resume Atlas to release it.`;
+    return { reply, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
+  }
+  if (/(resume atlas|release (the )?stop|emergency resume)/.test(lower)) {
+    setEmergencyStop(false);
+    const reply = `Emergency stop released, ${title}. Atlas can act again with your approval.`;
+    return { reply, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
+  }
+  if (/(computer control|control status|what can you control|can you control)/.test(lower)) {
+    const status = await computerUseStatus();
+    const reply = `Computer control status, ${title}. Platform: ${status.osLabel}. ${status.note} Read actions need no approval. Mouse, keyboard, screen, and opening apps need your approval. Emergency stop is ${status.emergencyStopped ? 'on' : 'off'}.`;
+    return { reply, computer: status, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
+  }
+  if (/(preview organize|organize preview|preview.*downloads)/.test(lower)) {
+    const out = await executeComputerAction('organize_preview', {}, false);
+    const reply = out.status === 'success'
+      ? `Preview ready, ${title}. ${out.result.count} files in Downloads would move into category folders. Nothing moved yet. Approve to apply.`
+      : `I could not preview Downloads, ${title}. ${out.message || ''}`;
+    return { reply, computer: out, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
+  }
+  const openMatch = lower.match(/^open (youtube|gmail|google|github)(?:\b.*)?$/);
+  if (openMatch) {
+    const urls: Record<string, string> = {
+      youtube: 'https://www.youtube.com',
+      gmail: 'https://mail.google.com',
+      google: 'https://www.google.com',
+      github: 'https://github.com',
+    };
+    const out = await executeComputerAction('open_browser', { url: urls[openMatch[1]] }, true);
+    const reply = out.status === 'success'
+      ? `Opening ${openMatch[1]}, ${title}.`
+      : `I could not open ${openMatch[1]}, ${title}. ${out.message || ''}`;
+    return { reply, computer: out, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
+  }
+  if (/(data tools|csv|clean data|annotate|labelling|labeling)/.test(lower)) {
+    const reply = `Data tools are ready, ${title}. Send a CSV to POST /api/data/csv with operation clean, validate, or annotate. Clean trims and dedupes. Validate checks required columns and email format. Annotate exports a labelling queue with atlas_label and atlas_status columns.`;
+    return { reply, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
+  }
   return null;
 }
 
@@ -3420,6 +3470,39 @@ app.post('/api/focus', (req: Request, res: Response) => {
   const action = String(req.body?.action || 'start').toLowerCase();
   const focus = action === 'stop' ? stopFocus() : action === 'status' ? focusStatus() : startFocus(Number(req.body?.durationMinutes || req.body?.minutes || 25), String(req.body?.task || 'Deep work'));
   return res.json({ status: 'success', focus, message: focus.active ? `Focus timer started for ${focus.durationMinutes} minutes.` : 'Focus timer stopped.' });
+});
+// Computer use core: screen, mouse, keyboard, files, email draft, data tools.
+app.get('/api/computer/status', async (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  return res.json({ status: 'success', computer: await computerUseStatus() });
+});
+app.post('/api/computer/action', async (req: Request, res: Response) => {
+  const action = String(req.body?.action || '') as ComputerAction;
+  const out = await executeComputerAction(action, req.body?.args || {}, req.body?.approved === true);
+  return res.status(out.status === 'error' ? 400 : 200).json(out);
+});
+app.post('/api/computer/stop', (req: Request, res: Response) => {
+  return res.json({ status: 'success', ...setEmergencyStop(req.body?.stop !== false) });
+});
+app.get('/api/computer/audit', (req: Request, res: Response) => {
+  return res.json({ status: 'success', audit: getAuditLog(Number(req.query.limit || 50)) });
+});
+app.post('/api/email/draft', async (req: Request, res: Response) => {
+  const out = await executeComputerAction('email_draft', req.body || {}, false);
+  return res.status(out.status === 'error' ? 400 : 200).json(out);
+});
+app.post('/api/data/csv', (req: Request, res: Response) => {
+  try {
+    const operation = String(req.body?.operation || 'clean').toLowerCase();
+    const csv = String(req.body?.csv || '');
+    if (!csv.trim()) return res.status(400).json({ status: 'error', message: 'CSV text is required.' });
+    const result = operation === 'validate' ? validateCsv(csv, req.body || {})
+      : operation === 'annotate' ? annotateQueue(csv, req.body || {})
+      : cleanCsv(csv, req.body || {});
+    return res.json({ status: 'success', operation, result });
+  } catch (err: any) {
+    return res.status(400).json({ status: 'error', message: String(err?.message || err) });
+  }
 });
 app.get('/api/system-check', async (_req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
