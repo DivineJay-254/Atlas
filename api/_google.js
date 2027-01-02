@@ -36,7 +36,7 @@ export const GOOGLE_SCOPES = [
 ];
 
 export const GOOGLE_CALLBACK_PATH = '/api/connections/google/callback';
-export const GOOGLE_PRODUCTION_REDIRECT_URI = 'https://atlas-blue-nine-21.vercel.app/api/connections/google/callback';
+export const GOOGLE_PRODUCTION_REDIRECT_URI = 'https://atlas-divinejay.pages.dev/api/connections/google/callback';
 
 const memoryStates = new Map();
 const memoryConnections = new Map();
