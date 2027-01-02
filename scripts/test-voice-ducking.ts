@@ -50,12 +50,12 @@ assert.equal(result.state.targetVolume, 1);
 
 // Clear sustained speech ducks, pauses, then stops for barge in.
 result = run(createDuckingState(0), ownVoice, 0, 1000);
-result = run(result.state, clearSpeech, result.endAt, 400);
+result = run(result.state, clearSpeech, result.endAt, 200);
 assert.equal(result.state.phase, 'ducked');
-result = run(result.state, clearSpeech, result.endAt, 500);
+result = run(result.state, clearSpeech, result.endAt, 300);
 assert.equal(result.state.phase, 'paused');
 assert.ok(result.actions.includes('pause'));
-result = run(result.state, clearSpeech, result.endAt, 1200);
+result = run(result.state, clearSpeech, result.endAt, 600);
 assert.equal(result.state.phase, 'stopped');
 assert.ok(result.actions.includes('stop'));
 
@@ -75,3 +75,10 @@ assert.ok(rampVolume(0.22, 1) > 0.22);
 assert.equal(rampVolume(0.98, 1), 1);
 
 console.log('Voice ducking tests passed.');
+
+import { isBargeInSpeech, isEchoTranscript } from '../src/hooks/useVoiceEngine';
+assert.equal(isEchoTranscript('the next part is ready', 'Okay, the next part is ready now.'), true);
+assert.equal(isBargeInSpeech('wait, check my email instead', 'Okay, the next part is ready now.'), true);
+assert.equal(isBargeInSpeech('the next part is ready', 'Okay, the next part is ready now.'), false);
+assert.equal(isBargeInSpeech('stop', 'Long reply still going.'), true);
+console.log('Barge in echo tests passed.');
