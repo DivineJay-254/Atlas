@@ -15,8 +15,8 @@ assert.deepEqual(
     'Atlas-Windows-Setup.exe',
     'Atlas-macOS-arm64.dmg',
     'Atlas-macOS-x64.dmg',
-    'Atlas-Linux-x64.AppImage',
-    'Atlas-Linux-x64.deb',
+    'Atlas-Linux-x86_64.AppImage',
+    'Atlas-Linux-amd64.deb',
   ],
 );
 assert.equal(detectDownloadPlatform('Mozilla/5.0 (Windows NT 10.0; Win64; x64)'), 'windows');
