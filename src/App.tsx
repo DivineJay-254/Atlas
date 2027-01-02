@@ -85,6 +85,7 @@ import {
 } from './services/conversation';
 const ProviderSettingsPanel = lazy(() => import('./components/ProviderSettingsPanel').then((m) => ({ default: m.ProviderSettingsPanel })));
 const ConnectionsPanel = lazy(() => import('./components/ConnectionsPanel').then((m) => ({ default: m.ConnectionsPanel })));
+const DeveloperPanel = lazy(() => import('./components/DeveloperPanel').then((m) => ({ default: m.DeveloperPanel })));
 import { clearAppCachesAndReload, fetchServerVersion, isNewerVersion } from './services/appUpdate';
 const BetaTesterPanel = lazy(() => import('./components/BetaTesterPanel').then((m) => ({ default: m.BetaTesterPanel })));
 import { DownloadAtlas } from './components/DownloadAtlas';
@@ -2288,6 +2289,10 @@ export default function App() {
             <ConnectionsPanel
               authSession={authSession}
               onSpeak={(text) => { setIsAudioMuted(false); void playSpeech('connection-update', text); }}
+            />
+            <DeveloperPanel
+              onSendDirective={handleSendDirective}
+              onRunApprovedCommand={handleRunTerminalDirectly}
             />
             <DownloadAtlas compact />
             <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between">
