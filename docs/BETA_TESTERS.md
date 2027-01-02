@@ -28,4 +28,4 @@ Atlas is for anybody who uses the internet and needs help. Not only data workers
 - What you expected instead.
 - Whether approval gates felt clear and safe.
 
-Feedback saved in the app becomes local lessons. Atlas uses those lessons to improve future answers and plans. You can ask Atlas: **what have you learned**.
+Feedback saved in the local app becomes lessons Atlas uses to improve future answers and plans. You can ask Atlas: **what have you learned**. On the hosted copy, feedback and beta interest are stored only when the durable KV store is configured, and Atlas tells you plainly whether your submission was saved. Owners: see the beta loop in [OWNER_CHECKLIST.md](OWNER_CHECKLIST.md).

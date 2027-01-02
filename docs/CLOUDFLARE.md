@@ -37,7 +37,16 @@ npx wrangler pages dev dist
 ```
 
 `wrangler.toml` turns on `nodejs_compat`, which the shared router
-needs for `node:crypto` and `Buffer`. `public/_routes.json` sends
+needs for `node:crypto` and `Buffer`. It also declares the Workers
+AI binding named `AI`, the free Atlas Cloud brain. For a deployed
+Pages project, Cloudflare also needs the binding added in the
+dashboard: Workers and Pages, Atlas project, Settings, Bindings, add
+Workers AI with variable name `AI` for Production and Preview, then
+redeploy. No AI key is needed. Signed in users only can use it, with
+per user rate limits, and Atlas falls back to a configured OpenRouter
+server key or local mode if Workers AI is unavailable. Optional
+server variable `CLOUDFLARE_AI_MODEL` changes the model. The default
+is `@cf/meta/llama-3.1-8b-instruct-fast`. `public/_routes.json` sends
 only `/api/*` to the Function. `public/_redirects` gives the single
 page app its fallback route, and `public/_headers` keeps the app
 shell fresh while hashed assets stay cached.
@@ -79,9 +88,11 @@ Server variables for sign in, accounts, and Google connections:
 - `ATLAS_CONNECTION_ENCRYPTION_KEY`, if set on Vercel. Use the same
   value as Vercel if existing encrypted Google tokens in shared KV
   storage must stay readable.
-- `ATLAS_KV_REST_URL` and `ATLAS_KV_REST_TOKEN`, if set on Vercel.
-  Atlas uses the Upstash compatible REST store. A Cloudflare KV
-  binding is not read by the current router.
+- `ATLAS_KV_REST_URL` and `ATLAS_KV_REST_TOKEN`. Set these for
+  durable login counting, Google tokens, and beta records. Atlas
+  uses the Upstash compatible REST store. A Cloudflare KV binding
+  is not read by the current router. Setup and checks are in
+  [OWNER_CHECKLIST.md](OWNER_CHECKLIST.md).
 - `ATLAS_ADMIN_TOKEN`, if set on Vercel
 
 Server variables for AI providers and voice, copy whichever are set
@@ -136,7 +147,8 @@ connection on the production domain or a custom domain.
 ## Check the deployment
 
 - Open `https://<project-name>.pages.dev/api/health`. It should
-  return status ok with mode cloudflare.
+  return status ok with mode cloudflare and `cloudReady` true once
+  the Workers AI binding `AI` is added and Production is redeployed.
 - Open `https://<project-name>.pages.dev/api/version`.
 - Open the app, hard refresh once, sign in, and try the greeting,
   voice, and gestures.
