@@ -93,6 +93,10 @@ That is the whole setup. You do not need an API key, a terminal, or any other ac
 
 Chromebook users should use the hosted Atlas in the browser, or install it as a web app from the browser menu. The desktop files above are for Windows, Mac, and Linux computers.
 
+### Atlas on your phone
+
+Open the hosted Atlas page on your phone and install it as a companion app. On Android, tap **Install Atlas** when offered or use the browser menu. On iPhone, open Atlas in Safari, tap **Share**, then **Add to Home Screen**. The phone companion lets you sign in, talk, plan, and approve work. It cannot control your phone or other apps yet. Native companion apps and permission based phone help are planned, with pairing, short lived grants, visible activity, revocation, and audit history. See [docs/PHONE.md](docs/PHONE.md).
+
 Beta installers are not code signed yet, so Windows or Mac may warn that the publisher is unknown. Only continue if you downloaded Atlas from the hosted Atlas page or the official Atlas GitHub release. On Windows choose **More info**, then **Run anyway**. On Mac, right click Atlas, choose **Open**, then confirm. See [docs/DOWNLOAD.md](docs/DOWNLOAD.md) for plain install help and release notes for maintainers.
 
 Try this first:

@@ -69,13 +69,18 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'Atlas Cross-Platform AI Co-Pilot',
-          short_name: 'Atlas HUD',
+          name: 'Atlas AI Assistant',
+          short_name: 'Atlas',
           description:
-            'Always-on-top cross-platform AI co-pilot for Windows, macOS, and Chromebook.',
+            'Talk to Atlas on your phone or computer, plan work, and approve each important step.',
+          lang: 'en',
+          dir: 'ltr',
+          categories: ['productivity', 'utilities'],
+          prefer_related_applications: false,
           theme_color: '#050714',
           background_color: '#050714',
           display: 'standalone',
+          display_override: ['standalone', 'minimal-ui'],
           start_url: '/',
           scope: '/',
           icons: [
