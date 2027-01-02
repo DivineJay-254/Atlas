@@ -385,6 +385,21 @@ function hostedMemoryWrite(req, res) {
 }
 
 
+// Local only routes on the hosted copy. Answer honestly with a
+// clear message instead of a 404, so the app can explain that
+// desktop control, undo, and the bridge need local Atlas.
+function hostedLocalOnly(req, res) {
+  send(res, {
+    status: 'success', hosted: true, localComputer: false, connected: false,
+    token: null, ollama: null, undo: null, entries: [],
+    platform: 'hosted', osLabel: 'Hosted Atlas', isChromebook: false,
+    availableTools: [], capabilities: [], rollbackCount: 0,
+    message: 'That needs local Atlas running on your computer. This hosted copy cannot control your desktop, undo file actions, or see Ollama on your machine.',
+    result: { status: 'error', error: 'Desktop tools need local Atlas running on your computer.' },
+  });
+}
+
+
 // /api/predictive/intent
 function predictiveIntent(req, res) { send(res, { status: 'success', intent: null }); }
 
@@ -602,6 +617,12 @@ const routes = {
   'learning/fact': hostedMemoryWrite,
   'predictive/dismiss': hostedMemoryWrite,
   'predictive/intent': predictiveIntent,
+  'ollama/status': hostedLocalOnly,
+  'undo': hostedLocalOnly,
+  'undo/list': hostedLocalOnly,
+  'capabilities': hostedLocalOnly,
+  'bridge/session': hostedLocalOnly,
+  'tools/execute': hostedLocalOnly,
   'providers': providers,
   'providers/test': providersTest,
   'skills': skills,
