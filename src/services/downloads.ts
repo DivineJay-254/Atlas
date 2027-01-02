@@ -53,8 +53,8 @@ export const ATLAS_DOWNLOADS: AtlasDownload[] = [
     platform: 'linux',
     label: 'Download for Linux, AppImage',
     detail: 'Most Linux computers, 64 bit',
-    assetName: 'Atlas-Linux-x64.AppImage',
-    url: latestAsset('Atlas-Linux-x64.AppImage'),
+    assetName: 'Atlas-Linux-x86_64.AppImage',
+    url: latestAsset('Atlas-Linux-x86_64.AppImage'),
     installStep: 'Open the downloaded file. If Linux asks, allow it to run as a program in the file properties.',
   },
   {
@@ -62,8 +62,8 @@ export const ATLAS_DOWNLOADS: AtlasDownload[] = [
     platform: 'linux',
     label: 'Download for Linux, Debian package',
     detail: 'Ubuntu, Debian, and similar, 64 bit',
-    assetName: 'Atlas-Linux-x64.deb',
-    url: latestAsset('Atlas-Linux-x64.deb'),
+    assetName: 'Atlas-Linux-amd64.deb',
+    url: latestAsset('Atlas-Linux-amd64.deb'),
     installStep: 'Open the downloaded package and choose Install.',
   },
 ];
