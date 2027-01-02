@@ -1,4 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  detectPhonePlatform,
+  getPhoneInstallGuidance,
+  isPhoneUserAgent,
+} from '../services/phoneCompanion';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -50,9 +55,19 @@ export function usePWAInstall() {
     return choice.outcome === 'accepted';
   };
 
+  const userAgent = typeof navigator === 'undefined' ? '' : navigator.userAgent;
+  const canInstall = Boolean(deferredPrompt) && !isInstalled;
+  const guidance = useMemo(
+    () => getPhoneInstallGuidance({ userAgent, isInstalled, canPrompt: canInstall }),
+    [userAgent, isInstalled, canInstall],
+  );
+
   return {
-    canInstall: Boolean(deferredPrompt) && !isInstalled,
+    canInstall,
     isInstalled,
     promptInstall,
+    isPhone: isPhoneUserAgent(userAgent),
+    phonePlatform: detectPhonePlatform(userAgent),
+    guidance,
   };
 }
