@@ -1,0 +1,156 @@
+name: Atlas desktop release
+
+# Push a version tag such as v1.1.0 to publish installers, or run this
+# workflow by hand. Manual runs make a draft release unless publish is
+# ticked. The tag must match the version in package.json.
+#
+# These beta installers are unsigned. No signing certificate is used.
+# Windows and macOS may warn that the publisher is unknown. Add real
+# signing and macOS notarization before a wide public release.
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag, for example v1.1.0. It must match package.json.'
+        required: true
+        type: string
+      publish:
+        description: 'Publish the release. Leave off to make a draft.'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: atlas-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }} installer
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            command: npx electron-builder --win nsis --x64 --publish never
+          - name: macOS
+            os: macos-latest
+            command: npx electron-builder --mac dmg --x64 --arm64 --publish never
+          - name: Linux
+            os: ubuntu-latest
+            command: npx electron-builder --linux AppImage deb --x64 --publish never
+    env:
+      # Unsigned beta builds. Never let a runner pick up a stray identity.
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Check release tag matches package version
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [ "$RELEASE_TAG" != "v$version" ]; then
+            echo "Tag $RELEASE_TAG does not match package.json version $version."
+            echo "Update package.json first, or use tag v$version."
+            exit 1
+          fi
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - name: Build unsigned installer
+        run: ${{ matrix.command }}
+      - name: Show built files
+        shell: bash
+        run: ls -lh release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: atlas-${{ matrix.name }}
+          if-no-files-found: error
+          path: |
+            release/Atlas-*
+            release/latest*.yml
+            release/*.blockmap
+
+  release:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: atlas-*
+          path: release-assets
+          merge-multiple: true
+      - name: Check expected installers and make checksums
+        shell: bash
+        run: |
+          cd release-assets
+          ls -lh
+          for file in \
+            Atlas-Windows-Setup.exe \
+            Atlas-macOS-arm64.dmg \
+            Atlas-macOS-x64.dmg \
+            Atlas-Linux-x64.AppImage \
+            Atlas-Linux-x64.deb; do
+            test -f "$file" || { echo "Missing $file"; exit 1; }
+          done
+          sha256sum Atlas-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Create or update release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
+        run: |
+          cat > release-notes.md <<'EOF'
+          ## Get Atlas on your laptop
+
+          1. Download the file for your computer below.
+          2. Install it, then open Atlas.
+          3. Sign in with Google.
+          4. Tap the mic and talk. No API key or technical setup is needed.
+
+          Windows: Atlas-Windows-Setup.exe
+          Mac with Apple silicon: Atlas-macOS-arm64.dmg
+          Mac with Intel: Atlas-macOS-x64.dmg
+          Linux: Atlas-Linux-x64.AppImage or Atlas-Linux-x64.deb
+
+          Chromebook users should use the hosted Atlas in the browser or install it as a web app.
+
+          ## Please read: unsigned beta installers
+
+          These installers are not code signed yet, so Windows or macOS may warn that the publisher is unknown. Only continue if you downloaded Atlas from the official Atlas page or this GitHub release. On Windows choose More info, then Run anyway. On Mac, right click Atlas, choose Open, then confirm.
+
+          SHA256SUMS.txt lists a fingerprint for each installer.
+          EOF
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release-assets/* --clobber
+            gh release edit "$RELEASE_TAG" --notes-file release-notes.md
+          else
+            args=(--title "Atlas $RELEASE_TAG" --notes-file release-notes.md --target "$GITHUB_SHA")
+            if [ "$PUBLISH" != "true" ]; then
+              args+=(--draft)
+            fi
+            gh release create "$RELEASE_TAG" release-assets/* "${args[@]}"
+          fi
+          if [ "$PUBLISH" = "true" ]; then
+            gh release edit "$RELEASE_TAG" --draft=false --latest
+          fi
+          gh release view "$RELEASE_TAG" --json url,isDraft,tagName
