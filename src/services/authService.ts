@@ -26,7 +26,6 @@ export interface StoredUserSettings {
   permissions: AtlasPermissions;
   onboardingCompleted: boolean;
   safeMode: boolean;
-  commanderTitle?: 'Sir' | 'Madam';
 }
 
 function sanitizeDisplayName(user: User): string {
@@ -80,14 +79,13 @@ async function userToSession(user: User): Promise<AuthSession> {
 export async function loadOrCreateUserSettings(
   user: User
 ): Promise<StoredUserSettings> {
-  if (!isFirebaseConfigured || !db) return { permissions: { ...DEFAULT_PERMISSIONS }, onboardingCompleted: true, safeMode: true, commanderTitle: 'Sir' };
+  if (!isFirebaseConfigured || !db) return { permissions: { ...DEFAULT_PERMISSIONS }, onboardingCompleted: true, safeMode: true };
   const path = `users/${user.uid}`;
   const ref = doc(db, 'users', user.uid);
   const defaults: StoredUserSettings = {
     permissions: { ...DEFAULT_PERMISSIONS },
     onboardingCompleted: false,
     safeMode: true,
-    commanderTitle: 'Sir',
   };
 
   if (!user.emailVerified || !user.email) {
@@ -107,7 +105,6 @@ export async function loadOrCreateUserSettings(
       permissions: sanitizePermissions(data.permissions),
       onboardingCompleted: Boolean(data.onboardingCompleted),
       safeMode: data.safeMode !== false,
-      commanderTitle: data.commanderTitle === 'Madam' ? 'Madam' : 'Sir',
     };
   }
 
@@ -120,7 +117,6 @@ export async function loadOrCreateUserSettings(
       permissions: defaults.permissions,
       safeMode: defaults.safeMode,
       onboardingCompleted: defaults.onboardingCompleted,
-      commanderTitle: defaults.commanderTitle,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -146,7 +142,6 @@ export async function saveUserSettings(
       permissions: sanitizePermissions(next.permissions),
       safeMode: Boolean(next.safeMode),
       onboardingCompleted: Boolean(next.onboardingCompleted),
-      ...(next.commanderTitle ? { commanderTitle: next.commanderTitle } : {}),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {

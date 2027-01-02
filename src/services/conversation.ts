@@ -191,16 +191,33 @@ export function understandMessage(input: string, context?: Partial<ConversationC
   };
 }
 
-export function instantReply(understood: UnderstoodMessage, title = 'Sir', now = new Date()): string | null {
-  if (understood.intent === 'greeting') return `Hey, I'm here. Just talk to me like you normally would. I can help with a plan, your files, email, or pretty much anything online.`;
+export function firstNameFromDisplayName(displayName?: string | null): string {
+  const clean = String(displayName || '').trim();
+  if (!clean || /^(atlas user|local guest|guest)$/i.test(clean)) return '';
+  return clean.split(/\s+/)[0].replace(/[^\p{L}'-]/gu, '');
+}
+
+export function atlasGreeting(firstName = '', seed = Date.now()): string {
+  const name = firstName ? ` ${firstName}` : '';
+  const greetings = [
+    `Hey${name}, good to see you. What are we doing today?`,
+    `Hey${name}, I'm glad you're here. What can I help with?`,
+    `Hi${name}, good to see you again. What's on your mind?`,
+    `Hey${name}, I'm here with you. What would you like to get done?`,
+  ];
+  return greetings[Math.abs(Math.floor(seed)) % greetings.length];
+}
+
+export function instantReply(understood: UnderstoodMessage, firstName = '', now = new Date()): string | null {
+  if (understood.intent === 'greeting') return atlasGreeting(firstName, now.getDate() + now.getHours());
   if (understood.intent === 'thanks') return `You're welcome. What's next? I'm happy to keep going.`;
   if (understood.intent === 'time') return `The time is ${now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`;
   if (understood.intent === 'date') return `Today is ${now.toLocaleDateString([], { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}.`;
   return null;
 }
 
-export function contextReply(context: ConversationContext, title = 'Sir'): string {
-  if (!context.summary) return `We're starting fresh, and that's fine. Tell me what you're hoping to get done, and we'll plan it together.`;
+export function contextReply(context: ConversationContext, firstName = ''): string {
+  if (!context.summary) return `We're starting fresh${firstName ? `, ${firstName}` : ''}, and that's fine. Tell me what you're hoping to get done, and we'll plan it together.`;
   return `Here's where we left off. ${context.summary} Want me to run it, or is there something you'd like to change first?`;
 }
 
