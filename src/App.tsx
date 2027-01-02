@@ -70,6 +70,7 @@ import {
 } from './services/desktopBridge';
 import { safeFetchJson } from './utils/safeFetchJson';
 import { ProviderSettingsPanel } from './components/ProviderSettingsPanel';
+import { BetaTesterPanel } from './components/BetaTesterPanel';
 import {
   loadProviderSettings,
   providerRequestSettings,
@@ -93,7 +94,7 @@ import {
   WeatherData,
 } from './types';
 
-type DrawerTab = 'feed' | 'controls' | 'skills' | 'settings';
+type DrawerTab = 'feed' | 'controls' | 'skills' | 'beta' | 'settings';
 
 const LOCAL_GUEST_SESSION: AuthSession = {
   user: {
@@ -1116,6 +1117,7 @@ export default function App() {
             prompt: customPrompt,
             autoMode,
             commanderTitle,
+            providerSettings: providerRequestSettings(providerSettingsRef.current),
           }),
         });
 
@@ -1543,6 +1545,7 @@ export default function App() {
             { id: 'feed', label: 'Feed', icon: MessageSquare },
             { id: 'controls', label: 'Controls', icon: Sliders },
             { id: 'skills', label: 'Skills', icon: Wrench },
+            { id: 'beta', label: 'Beta', icon: Sparkles },
             { id: 'settings', label: 'Settings', icon: Settings },
           ] as const
         ).map((tab) => {
@@ -1883,6 +1886,13 @@ export default function App() {
           </div>
         )}
 
+        {activeTab === 'beta' && (
+          <BetaTesterPanel
+            onRunDemo={() => handleSendDirective('Run demo')}
+            onSendDirective={handleSendDirective}
+          />
+        )}
+
         {activeTab === 'settings' && (
           <div className="space-y-3 text-xs font-mono">
             <ProviderSettingsPanel
@@ -1908,7 +1918,7 @@ export default function App() {
             </div>
 
             <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between">
-              <span className="text-slate-300">Always-On Wake (&apos;Atlas&apos;)</span>
+              <span className="text-slate-300">Optional wake word: Hey Atlas</span>
               <button
                 onClick={voice.toggleAlwaysOnWakeWord}
                 className={`px-2.5 py-1 rounded-lg border flex items-center space-x-1 cursor-pointer ${
@@ -2550,10 +2560,10 @@ export default function App() {
                     ? 'bg-cyan-500/15 border-cyan-400/45 text-cyan-200'
                     : 'bg-slate-900/70 border-slate-700/80 text-slate-400 hover:text-slate-200'
                 }`}
-                title='Toggle hands-free "Atlas" wake word'
+                title='Toggle optional Hey Atlas wake word. Off by default.'
               >
                 <Radio className="w-3.5 h-3.5" />
-                <span>Wake</span>
+                <span>Hey Atlas</span>
               </button>
 
               <input
@@ -2683,6 +2693,15 @@ export default function App() {
               >
                 <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
                 <span>Skills</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => { setActiveTab('beta'); setIsDrawerOpen(true); }}
+                className="px-3.5 py-1.5 rounded-xl glass-pill-control text-xs text-slate-200 hover:text-cyan-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Beta Testers</span>
               </button>
 
               <button
