@@ -69,6 +69,13 @@ import {
   isToolAllowedByPermissions,
 } from './services/desktopBridge';
 import { safeFetchJson } from './utils/safeFetchJson';
+import {
+  buildConversationContext,
+  conversationSuggestions,
+  instantReply,
+  understandMessage,
+  type AtlasIntent,
+} from './services/conversation';
 import { ProviderSettingsPanel } from './components/ProviderSettingsPanel';
 import { BetaTesterPanel } from './components/BetaTesterPanel';
 import {
@@ -126,7 +133,7 @@ export default function App() {
   const [pendingConfirmQueue, setPendingConfirmQueue] = useState<PendingConfirmationAction[]>([]);
 
   const [commanderTitle, setCommanderTitle] = useState<'Sir' | 'Madam'>('Sir');
-  const [atlasModel, setAtlasModel] = useState<AtlasModelId>('gemini-4-hydrogen');
+  const [atlasModel, setAtlasModel] = useState<AtlasModelId>('openai');
   const [providerSettings, setProviderSettings] = useState<ProviderSettings>(() => loadProviderSettings());
   const providerSettingsRef = useRef(providerSettings);
   providerSettingsRef.current = providerSettings;
@@ -178,17 +185,31 @@ export default function App() {
   const [controlFeedback, setControlFeedback] = useState<string>('');
 
   const [inputDirective, setInputDirective] = useState('');
-  const [messages, setMessages] = useState<Message[]>([
+  const [workingStatus, setWorkingStatus] = useState<{ label: string; detail: string; startedAt: number } | null>(null);
+  const [lastFailed, setLastFailed] = useState<{ text: string; error: string } | null>(null);
+  const [showMoreTools, setShowMoreTools] = useState(false);
+  const [lastIntent, setLastIntent] = useState<AtlasIntent | ''>('');
+  const [messages, setMessages] = useState<Message[]>(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem('atlas.conversation.v1') || '[]');
+      if (Array.isArray(saved) && saved.length) return saved.slice(-40);
+    } catch { /* fresh start */ }
+    return [
     {
       id: 'init-1',
       role: 'assistant',
       content:
-        'Atlas is ready. Tap the mic or press Alt plus Space and speak, or type a command. Sign in and extra setup are optional.',
+        'Atlas is ready. Talk to me in normal words, or tap the mic. I can plan, organize, draft, research, and help with anything online. Approval gates keep you in control.',
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       commanderTitle: 'Sir',
-      modelUsed: 'gemini-4-hydrogen',
+      modelUsed: 'local-mode',
     },
-  ]);
+    ];
+  });
+
+  useEffect(() => {
+    try { window.localStorage.setItem('atlas.conversation.v1', JSON.stringify(messages.slice(-40))); } catch { /* private window */ }
+  }, [messages]);
 
   const [systemSpecs, setSystemSpecs] = useState<SystemSpecs | null>(null);
   const [hostedMode, setHostedMode] = useState(false);
@@ -582,10 +603,7 @@ export default function App() {
       if (res.data.preferences?.commanderTitle) {
         setCommanderTitle(res.data.preferences.commanderTitle);
       }
-      if (
-        res.data.preferences?.atlasModel === 'gemini-4-hydrogen' ||
-        res.data.preferences?.atlasModel === 'gemini-3.1-flash-lite'
-      ) {
+      if (res.data.preferences?.atlasModel) {
         setAtlasModel(res.data.preferences.atlasModel);
       }
       if (res.data.preferences?.watchThresholds) {
@@ -692,8 +710,8 @@ export default function App() {
     fetchPredictiveIntent();
     fetchSkills();
 
-    const telemetryInterval = setInterval(fetchTelemetry, 3000);
-    const predictiveInterval = setInterval(fetchPredictiveIntent, 30_000);
+    const telemetryInterval = setInterval(() => { if (!document.hidden) fetchTelemetry(); }, 6000);
+    const predictiveInterval = setInterval(() => { if (!document.hidden) fetchPredictiveIntent(); }, 60_000);
 
     const evtSource = ['localhost','127.0.0.1'].includes(window.location.hostname) ? new EventSource('/api/alerts/stream') : { close: () => {}, onmessage: null, onerror: null } as any;
     evtSource.onmessage = (event: any) => {
@@ -1238,7 +1256,7 @@ export default function App() {
     fetchPredictiveIntent();
   };
 
-  // Dispatch multi-step directive to Gemini
+  // Natural conversation dispatch with context, status, and recovery
   const handleSendDirective = async (directiveText?: string) => {
     const text = (directiveText || inputDirective).trim();
     if (!text) return;
@@ -1318,15 +1336,12 @@ export default function App() {
       return;
     }
 
+    const context = buildConversationContext(messages, { lastIntent });
+    const understood = understandMessage(text, context);
+    setLastIntent(understood.intent);
+    setLastFailed(null);
     setInputDirective('');
-    setStatus('COMPUTING');
-
-    let activeFrame: string | null = null;
-    if (isScreenSharing) {
-      activeFrame = captureFrameFromVideo();
-    } else if (latestSnapshotPreview) {
-      activeFrame = latestSnapshotPreview;
-    }
+    setWorkingStatus({ label: understood.statusLabel, detail: understood.statusDetail, startedAt: Date.now() });
 
     const userMsg: Message = {
       id: `msg-${Date.now()}`,
@@ -1335,21 +1350,39 @@ export default function App() {
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       commanderTitle,
     };
-
     setMessages((prev) => [...prev, userMsg]);
 
-    try {
-      const history = messages.slice(-6).map((m) => ({
-        role: m.role,
-        content: m.content,
-      }));
+    const instant = instantReply(understood, commanderTitle);
+    if (instant) {
+      const assistantMsg: Message = {
+        id: `asst-${Date.now()}`, role: 'assistant', content: instant,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        commanderTitle, modelUsed: 'local-mode',
+      };
+      setMessages((prev) => [...prev, assistantMsg]);
+      setWorkingStatus(null);
+      if (!isAudioMutedRef.current) playSpeech(assistantMsg.id, instant);
+      return;
+    }
 
+    setStatus('COMPUTING');
+    // Only send a screen frame when the request is about the screen.
+    // That keeps normal chat fast and private.
+    let activeFrame: string | null = null;
+    if (understood.needsScreen) {
+      activeFrame = isScreenSharing ? captureFrameFromVideo() : latestSnapshotPreview;
+    }
+
+    try {
+      const history = messages.slice(-12).map((m) => ({ role: m.role, content: m.content }));
       const res = await safeFetchJson<any>('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          message: text,
+          message: understood.command,
+          originalMessage: text,
           history,
+          context: { summary: context.summary, lastIntent: understood.intent, lastUserGoal: context.lastUserGoal },
           deviceCoords,
           commanderTitle,
           atlasModel,
@@ -1361,14 +1394,21 @@ export default function App() {
             return req ? { ...req, authToken: authTokenRef.current } : undefined;
           })(),
         }),
+      }, {
+        timeoutMs: 70000,
+        retries: 2,
+        onRetry: (attempt) => setWorkingStatus({
+          label: 'Trying again',
+          detail: `That step hit a snag. Retry ${attempt} of 2, with your context kept.`,
+          startedAt: Date.now(),
+        }),
       });
 
-      if (!res.ok || !res.data) {
-        throw new Error(res.error || 'Directive execution failed.');
-      }
+      if (!res.ok || !res.data) throw new Error(res.error || 'Atlas could not finish that step.');
 
       const data = res.data;
-      let replyText = data?.reply || `Directive processed, ${commanderTitle}.`;
+      let replyText = data?.reply || `Done, ${commanderTitle}.`;
+      if (res.recovered) replyText += ' I recovered after a retry, so nothing was lost.';
       if (data?.mode === 'vercel' && /(system|briefing)/i.test(text)) {
         replyText += ` Browser info: ${browserInfo.cores ?? 'unknown'} cores, device memory estimate ${browserInfo.deviceMemoryGb ?? 'unknown'} GB, battery ${browserInfo.batteryPercent ?? 'unknown'} percent${browserInfo.charging ? ', charging' : ''}, ${browserInfo.online ? 'online' : 'offline'}${browserInfo.connection ? `, connection ${browserInfo.connection}` : ''}.`;
       }
@@ -1378,85 +1418,54 @@ export default function App() {
       }
 
       const assistantMsg: Message = {
-        id: `asst-${Date.now()}`,
-        role: 'assistant',
-        content: replyText,
+        id: `asst-${Date.now()}`, role: 'assistant', content: replyText,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        commanderTitle,
-        toolCalls: data?.toolCalls || [],
-        chainedSteps: data?.chainedSteps || 0,
-        modelUsed: data?.modelUsed || 'gemini-4-hydrogen',
+        commanderTitle, toolCalls: data?.toolCalls || [], chainedSteps: data?.chainedSteps || 0,
+        modelUsed: data?.modelUsed || 'local-mode',
       };
-
       setMessages((prev) => [...prev, assistantMsg]);
-
-      if (!isAudioMutedRef.current) {
-        playSpeech(assistantMsg.id, replyText);
-      } else {
-        setStatus('IDLE');
-      }
+      setWorkingStatus(null);
+      if (!isAudioMutedRef.current) playSpeech(assistantMsg.id, replyText);
+      else setStatus('IDLE');
 
       if (Array.isArray(data?.pendingConfirmations) && data.pendingConfirmations.length > 0) {
         setPendingConfirmQueue((prev) => [...prev, ...data.pendingConfirmations]);
+        setWorkingStatus({ label: 'Waiting for your approval', detail: 'Review the step, then approve or deny. Nothing runs until you decide.', startedAt: Date.now() });
       }
-
       if (data?.toolCalls) {
         for (const tc of data.toolCalls) {
           const tcStatus: ExecutionLogEntry['status'] =
-            tc.result?.status === 'awaiting_approval'
-              ? 'awaiting_approval'
-              : tc.result?.status === 'denied'
-              ? 'denied'
-              : tc.result?.status === 'blocked'
-              ? 'blocked'
-              : tc.result?.status === 'error'
-              ? 'error'
-              : tc.result?.simulated || tc.result?.status === 'simulated'
-              ? 'simulated'
-              : 'success';
-
+            tc.result?.status === 'awaiting_approval' ? 'awaiting_approval'
+            : tc.result?.status === 'denied' ? 'denied'
+            : tc.result?.status === 'blocked' ? 'blocked'
+            : tc.result?.status === 'error' ? 'error'
+            : tc.result?.simulated || tc.result?.status === 'simulated' ? 'simulated' : 'success';
           appendExecutionLog({
-            toolName: tc.name,
-            args: tc.args || {},
-            status: tcStatus,
-            source:
-              tcStatus === 'awaiting_approval' || tcStatus === 'denied'
-                ? 'safety_gate'
-                : tcStatus === 'simulated'
-                ? 'browser_simulation'
-                : 'server_tool',
-            summary:
-              tc.result?.message ||
-              tc.result?.error ||
-              tc.result?.stdout ||
-              `Completed ${tc.name}.`,
+            toolName: tc.name, args: tc.args || {}, status: tcStatus,
+            source: tcStatus === 'awaiting_approval' || tcStatus === 'denied' ? 'safety_gate'
+              : tcStatus === 'simulated' ? 'browser_simulation' : 'server_tool',
+            summary: tc.result?.message || tc.result?.error || tc.result?.stdout || `Completed ${tc.name}.`,
             output: tc.result,
           });
-
-          if ((tc.name === 'get_system_specs' || tc.name === 'get_system_stats') && tc.result?.cpu) {
-            setSystemSpecs(tc.result);
-          } else if (tc.name === 'get_weather' && tc.result?.temp !== undefined) {
-            setWeatherData(tc.result);
-          } else if (tc.name === 'skill_synthesizer') {
-            fetchSkills();
-          }
+          if ((tc.name === 'get_system_specs' || tc.name === 'get_system_stats') && tc.result?.cpu) setSystemSpecs(tc.result);
+          else if (tc.name === 'get_weather' && tc.result?.temp !== undefined) setWeatherData(tc.result);
+          else if (tc.name === 'skill_synthesizer') fetchSkills();
         }
       }
-
-      fetchMemory();
-      fetchPredictiveIntent();
+      // Refresh memory only when it likely changed. Normal chat stays fast.
+      if (['remember', 'recall', 'task-add', 'task-list', 'plan', 'run-plan', 'approve'].includes(understood.intent)) {
+        void fetchMemory();
+      }
     } catch (err: any) {
-      const errMsg: Message = {
-        id: `err-${Date.now()}`,
-        role: 'assistant',
-        content:
-          err?.message ||
-          `Unable to complete directive right now, ${commanderTitle}. Please try again shortly.`,
+      const error = err?.message || 'Atlas could not finish that step.';
+      setLastFailed({ text, error });
+      setWorkingStatus(null);
+      setMessages((prev) => [...prev, {
+        id: `err-${Date.now()}`, role: 'assistant',
+        content: `That step failed, ${commanderTitle}. ${error} Your context is kept. Tap Try again, or ask me a different way and I will recover.`,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        commanderTitle,
-        modelUsed: 'Subsystem Diagnostics',
-      };
-      setMessages((prev) => [...prev, errMsg]);
+        commanderTitle, modelUsed: 'Recovery',
+      }]);
       setStatus('IDLE');
     }
   };
@@ -1906,14 +1915,18 @@ export default function App() {
               }}
             />
             <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between">
-              <span className="text-slate-300">Reasoning Model</span>
+              <span className="text-slate-300">Default provider</span>
               <select
                 value={atlasModel}
                 onChange={(e) => handleAtlasModelChange(e.target.value as AtlasModelId)}
                 className="bg-slate-950 border border-cyan-500/30 text-cyan-200 rounded-lg px-2 py-1 text-[11px] focus:outline-none cursor-pointer"
               >
-                <option value="gemini-4-hydrogen">4-Hydrogen</option>
-                <option value="gemini-3.1-flash-lite">3.1 Flash-Lite</option>
+                <option value="openai">OpenAI</option>
+                <option value="cloud">Atlas Cloud</option>
+                <option value="openrouter">OpenRouter</option>
+                <option value="anthropic">Claude</option>
+                <option value="ollama">Ollama</option>
+                <option value="local">Local</option>
               </select>
             </div>
 
@@ -2197,7 +2210,7 @@ export default function App() {
                 type="text"
                 value={inputDirective}
                 onChange={(e) => setInputDirective(e.target.value)}
-                placeholder="Ask Atlas..."
+                placeholder="Talk to Atlas in normal words..."
                 className="flex-1 bg-slate-900/90 border border-cyan-500/25 rounded-xl px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
               />
               <button
@@ -2407,33 +2420,12 @@ export default function App() {
               onClick={handleAvatarClick}
             />
 
-            {/* Minimalist State Selector & Live Status */}
-            <div className="mt-2 flex items-center gap-1 p-1 rounded-xl bg-slate-950/65 border border-cyan-500/15 backdrop-blur-md">
-              {(
-                [
-                  { id: null, label: 'Live' },
-                  { id: 'IDLE', label: 'Idle' },
-                  { id: 'LISTENING', label: 'Listening' },
-                  { id: 'COMPUTING', label: 'Thinking' },
-                  { id: 'SPEAKING', label: 'Speaking' },
-                ] as const
-              ).map((item) => {
-                const isSelected = previewState === item.id;
-                return (
-                  <button
-                    key={item.label}
-                    type="button"
-                    onClick={() => setPreviewState(item.id)}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                      isSelected
-                        ? 'bg-cyan-400/20 text-cyan-200 border border-cyan-400/40'
-                        : 'text-slate-400 hover:text-slate-200 border border-transparent'
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                );
-              })}
+            {/* Clear working status. One pill, no button row. */}
+            <div className="mt-2 px-3.5 py-1.5 rounded-xl bg-slate-950/65 border border-cyan-500/15 backdrop-blur-md text-center" role="status" aria-live="polite">
+              <span className="text-[11px] font-medium text-cyan-200">
+                {workingStatus ? `${workingStatus.label}...` : stateLabel}
+              </span>
+              <span className="text-[11px] text-slate-400"> {workingStatus ? workingStatus.detail : 'Talk or type in normal words.'}</span>
             </div>
 
             {/* Live Response / Subtitle Caption */}
@@ -2570,7 +2562,7 @@ export default function App() {
                 type="text"
                 value={inputDirective}
                 onChange={(e) => setInputDirective(e.target.value)}
-                placeholder='Ask Atlas or enter a desktop command...'
+                placeholder='Ask anything, or say make a plan, tidy my Downloads, draft an email...'
                 className="flex-1 bg-transparent px-2.5 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
               />
 
@@ -2594,7 +2586,31 @@ export default function App() {
               </button>
             </form>
 
+            {lastFailed && (
+              <div className="w-full max-w-2xl flex flex-wrap items-center justify-center gap-2 rounded-xl px-4 py-2.5 bg-amber-950/55 border border-amber-500/40 text-xs text-amber-100">
+                <span>That step failed. Your context is kept.</span>
+                <button type="button" onClick={() => handleSendDirective(lastFailed.text)} className="px-3 py-1 rounded-lg bg-amber-400 text-slate-950 font-semibold cursor-pointer">Try again</button>
+                <button type="button" onClick={() => handleSendDirective('What can you do?')} className="px-3 py-1 rounded-lg border border-amber-400/50 cursor-pointer">Use local help</button>
+                <button type="button" onClick={() => setLastFailed(null)} className="px-2 py-1 cursor-pointer" aria-label="Dismiss">Dismiss</button>
+              </div>
+            )}
+
+            {/* Conversation first: three contextual suggestions, tools tucked away. */}
+            <div className="flex flex-wrap items-center justify-center gap-2 max-w-3xl">
+              {conversationSuggestions(buildConversationContext(messages, { lastIntent })).map((suggestion) => (
+                <button key={suggestion} type="button" onClick={() => handleSendDirective(suggestion)}
+                  className="px-3.5 py-1.5 rounded-xl glass-pill-control text-xs text-slate-200 hover:text-cyan-200 cursor-pointer whitespace-nowrap shrink-0">
+                  {suggestion}
+                </button>
+              ))}
+              <button type="button" onClick={() => setShowMoreTools((v) => !v)}
+                className="px-3.5 py-1.5 rounded-xl glass-pill-control text-xs text-slate-400 hover:text-cyan-200 cursor-pointer whitespace-nowrap shrink-0">
+                {showMoreTools ? 'Hide tools' : 'More tools'}
+              </button>
+            </div>
+
             {/* Quick Action Triggers */}
+            {showMoreTools && (
             <div className="flex flex-wrap items-center justify-center gap-2 max-w-3xl">
               <button
                 type="button"
@@ -2725,6 +2741,7 @@ export default function App() {
                 <span>Chat History</span>
               </button>
             </div>
+            )}
           </footer>
 
           {/* Slide-Over Glassmorphic Workspace Drawer */}

@@ -144,7 +144,7 @@ export interface BridgeHandshakePayload {
   timestamp: string;
 }
 
-export type AtlasModelId = 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite';
+export type AtlasModelId = 'openai' | 'cloud' | 'openrouter' | 'anthropic' | 'ollama' | 'local';
 
 export interface MemoryPreferences {
   commanderTitle: 'Sir' | 'Madam';
