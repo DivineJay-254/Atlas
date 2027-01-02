@@ -18,9 +18,30 @@ ATLAS_HOSTING_PLATFORM = "cloudflare"
 binding = "AI"
 
 # Durable storage for beta records, login counting, and encrypted
-# Google tokens. Create a KV namespace in Cloudflare, then add a
-# binding named ATLAS_KV in Pages Settings for Production and
-# Preview, or uncomment and fill the namespace id below.
-# [[kv_namespaces]]
-# binding = "ATLAS_KV"
-# id = "replace-with-kv-namespace-id"
+# Google tokens. The same ATLAS_KV namespace is bound explicitly
+# for production and preview. Non-inheritable keys (vars, ai, and
+# kv_namespaces) are repeated in each environment, as Cloudflare
+# Pages requires when any one of them is overridden per environment.
+[[kv_namespaces]]
+binding = "ATLAS_KV"
+id = "308f5ecbda7e47029c393d24249054a9"
+
+[[env.production.kv_namespaces]]
+binding = "ATLAS_KV"
+id = "308f5ecbda7e47029c393d24249054a9"
+
+[env.production.vars]
+ATLAS_HOSTING_PLATFORM = "cloudflare"
+
+[env.production.ai]
+binding = "AI"
+
+[[env.preview.kv_namespaces]]
+binding = "ATLAS_KV"
+id = "308f5ecbda7e47029c393d24249054a9"
+
+[env.preview.vars]
+ATLAS_HOSTING_PLATFORM = "cloudflare"
+
+[env.preview.ai]
+binding = "AI"
