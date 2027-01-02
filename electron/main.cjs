@@ -1,4 +1,4 @@
-const { app, BrowserWindow, globalShortcut, screen, session } = require('electron');
+const { app, BrowserWindow, dialog, globalShortcut, screen, session } = require('electron');
 const path = require('path');
 const http = require('http');
 const { spawn } = require('child_process');
@@ -80,11 +80,55 @@ async function createFloatingHud() {
   });
 }
 
+// Auto update from GitHub releases, configured in package.json
+// under build.publish. Atlas asks before downloading and before
+// restarting. Set ATLAS_AUTO_UPDATE=off to disable checks.
+async function checkForUpdates() {
+  if (!app.isPackaged || process.env.ATLAS_AUTO_UPDATE === 'off') return;
+  let autoUpdater;
+  try {
+    ({ autoUpdater } = require('electron-updater'));
+  } catch {
+    return; // Updater not bundled in this build. Atlas still works.
+  }
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = false;
+  autoUpdater.on('update-available', async (info) => {
+    const choice = await dialog.showMessageBox({
+      type: 'info',
+      title: 'Atlas update available',
+      message: `Atlas ${info.version} is available. Download it now?`,
+      buttons: ['Download', 'Later'],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (choice.response === 0) {
+      autoUpdater.downloadUpdate().catch(() => {});
+    }
+  });
+  autoUpdater.on('update-downloaded', async (info) => {
+    const choice = await dialog.showMessageBox({
+      type: 'info',
+      title: 'Atlas update ready',
+      message: `Atlas ${info.version} is downloaded. Restart Atlas to finish updating?`,
+      buttons: ['Restart now', 'Later'],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (choice.response === 0) autoUpdater.quitAndInstall();
+  });
+  autoUpdater.on('error', () => {
+    // Update checks must never break Atlas. Next launch tries again.
+  });
+  autoUpdater.checkForUpdates().catch(() => {});
+}
+
 app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
     callback(permission === 'media' || permission === 'notifications');
   });
   await createFloatingHud();
+  void checkForUpdates();
 
   globalShortcut.register('Alt+Shift+A', () => {
     if (!mainWindow) return;
