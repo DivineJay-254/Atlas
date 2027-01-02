@@ -10,7 +10,7 @@ host environment settings.
 Without KV, hosted login counting, Google tokens, and beta records
 live in memory on one server instance and can vanish on restart.
 Atlas says so plainly in the interface and in `/api/health`
-(`betaStore` is `cloudflare-kv`, `kv`, or `none`, and `downloads.configured` is true).
+(`betaStore` is `cloudflare-kv`, `kv`, or `none`).
 
 1. In Cloudflare, create a KV namespace, for example `atlas-store`.
 2. In Pages project `atlas-divinejay`, Settings, Bindings, add a KV
@@ -18,19 +18,14 @@ Atlas says so plainly in the interface and in `/api/health`
    Preview. Atlas code prefers this native binding. The old Upstash
    REST names `ATLAS_KV_REST_URL` and `ATLAS_KV_REST_TOKEN` still work
    as a fallback.
-3. Create a public R2 bucket for installers, upload the five files
-   plus `SHA256SUMS.txt` under `latest/`, add a public custom domain,
-   and set `ATLAS_DOWNLOAD_BASE_URL` in Pages to that `latest` address.
-   The GitHub repo is private, so public downloads cannot use GitHub
-   release links.
-4. Also confirm these names exist in Production, values never in
+3. Also confirm these names exist in Production, values never in
    the repo: `FIREBASE_WEB_API_KEY`, `ATLAS_ADMIN_EMAILS`,
    `ATLAS_ACCOUNT_HASH_SALT`, `ATLAS_CLOUD_TOKEN`,
    `ATLAS_CONNECTION_ENCRYPTION_KEY`, `GOOGLE_OAUTH_CLIENT_ID`,
    `GOOGLE_OAUTH_CLIENT_SECRET`, `GOOGLE_OAUTH_REDIRECT_URI`.
-5. Redeploy, then check `/api/health`, sign in twice with the same
+4. Redeploy, then check `/api/health`, sign in twice with the same
    account, and confirm admin stats show 1 user and 2 logins.
-6. Connect Google, restart or redeploy, and confirm the connection
+5. Connect Google, restart or redeploy, and confirm the connection
    is still there. Send beta feedback and confirm the reply says it
    was saved.
 

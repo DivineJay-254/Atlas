@@ -1,11 +1,12 @@
-// Public desktop downloads. The GitHub repo is private, so public
-// installers are served through Atlas itself at /api/downloads/<asset>.
-// The server redirects to the public bucket named by
-// ATLAS_DOWNLOAD_BASE_URL, for example Cloudflare R2. Asset names stay
-// stable, and package.json artifact names must stay in step.
-export const ATLAS_RELEASES_URL = 'https://atlas-divinejay.pages.dev/api/downloads';
-export const ATLAS_LATEST_RELEASE_URL = ATLAS_RELEASES_URL;
-const latestAsset = (assetName: string) => `/api/downloads/${assetName}`;
+// Public desktop downloads. Asset names stay stable from release to
+// release, so these GitHub "latest" links always get the newest build.
+// The release workflow in .github/workflows/release.yml must keep the
+// electron-builder artifact names in package.json in step with this file.
+
+export const ATLAS_RELEASES_URL = 'https://github.com/DivineJay-254/Atlas/releases';
+export const ATLAS_LATEST_RELEASE_URL = `${ATLAS_RELEASES_URL}/latest`;
+
+const latestAsset = (assetName: string) => `${ATLAS_RELEASES_URL}/latest/download/${assetName}`;
 
 export type DownloadPlatform = 'windows' | 'macos' | 'linux' | 'chromebook' | 'unknown';
 

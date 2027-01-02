@@ -45,11 +45,11 @@ Atlas is made for people who do not want technical setup. On the hosted Atlas pa
 
 | Your computer | Download |
 | --- | --- |
-| Windows 10 or 11 | [Atlas for Windows](https://atlas-divinejay.pages.dev/api/downloads/Atlas-Windows-Setup.exe) |
-| Mac with Apple silicon, M1 to M4 | [Atlas for Mac, Apple silicon](https://atlas-divinejay.pages.dev/api/downloads/Atlas-macOS-arm64.dmg) |
-| Mac with Intel | [Atlas for Mac, Intel](https://atlas-divinejay.pages.dev/api/downloads/Atlas-macOS-x64.dmg) |
-| Linux, most computers | [Atlas for Linux, AppImage](https://atlas-divinejay.pages.dev/api/downloads/Atlas-Linux-x86_64.AppImage) |
-| Ubuntu or Debian | [Atlas for Linux, Debian package](https://atlas-divinejay.pages.dev/api/downloads/Atlas-Linux-amd64.deb) |
+| Windows 10 or 11 | [Atlas for Windows](https://github.com/DivineJay-254/Atlas/releases/latest/download/Atlas-Windows-Setup.exe) |
+| Mac with Apple silicon, M1 to M4 | [Atlas for Mac, Apple silicon](https://github.com/DivineJay-254/Atlas/releases/latest/download/Atlas-macOS-arm64.dmg) |
+| Mac with Intel | [Atlas for Mac, Intel](https://github.com/DivineJay-254/Atlas/releases/latest/download/Atlas-macOS-x64.dmg) |
+| Linux, most computers | [Atlas for Linux, AppImage](https://github.com/DivineJay-254/Atlas/releases/latest/download/Atlas-Linux-x86_64.AppImage) |
+| Ubuntu or Debian | [Atlas for Linux, Debian package](https://github.com/DivineJay-254/Atlas/releases/latest/download/Atlas-Linux-amd64.deb) |
 
 1. Download the file for your computer.
 2. Install it. On Windows, open the installer and follow the steps. On Mac, open the file and drag Atlas into Applications. On Linux, open the AppImage, or install the Debian package.
@@ -60,7 +60,7 @@ That is the whole setup. You do not need an API key, a terminal, or any other ac
 
 Chromebook users should use the hosted Atlas in the browser, or install it as a web app from the browser menu. The desktop files above are for Windows, Mac, and Linux computers.
 
-Beta installers are not code signed yet, so Windows or Mac may warn that the publisher is unknown. Only continue if you downloaded Atlas from the hosted Atlas page or the official Atlas download page. On Windows choose **More info**, then **Run anyway**. On Mac, right click Atlas, choose **Open**, then confirm. See [docs/DOWNLOAD.md](docs/DOWNLOAD.md) for plain install help and release notes for maintainers.
+Beta installers are not code signed yet, so Windows or Mac may warn that the publisher is unknown. Only continue if you downloaded Atlas from the hosted Atlas page or the official Atlas GitHub release. On Windows choose **More info**, then **Run anyway**. On Mac, right click Atlas, choose **Open**, then confirm. See [docs/DOWNLOAD.md](docs/DOWNLOAD.md) for plain install help and release notes for maintainers.
 
 Try this first:
 
