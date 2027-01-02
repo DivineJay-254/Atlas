@@ -57,6 +57,7 @@ import {
   type AtlasToolDeclaration,
 } from './src/services/providers.ts';
 import {
+  atlasGreeting,
   buildConversationContext,
   contextReply,
   understandMessage,
@@ -146,7 +147,7 @@ function getLocalDateKey(d = new Date()): string {
 
 const DEFAULT_MEMORY: MemoryState = {
   preferences: {
-    commanderTitle: 'Sir',
+    userFirstName: '',
     atlasModel: normalizeAtlasModel(process.env.ATLAS_MODEL),
     autoLearningEnabled: true,
     watchThresholds: {
@@ -185,7 +186,7 @@ function loadMemory(): MemoryState {
         : [];
       return {
         preferences: {
-          commanderTitle: parsed?.preferences?.commanderTitle === 'Madam' ? 'Madam' : 'Sir',
+          userFirstName: typeof parsed?.preferences?.userFirstName === 'string' ? parsed.preferences.userFirstName.slice(0, 40) : '',
           atlasModel: parsed?.preferences?.atlasModel
             ? normalizeAtlasModel(parsed.preferences.atlasModel)
             : normalizeAtlasModel(process.env.ATLAS_MODEL),
@@ -277,10 +278,10 @@ function buildMemoryContextPrompt(): string {
 
   return [
     `PERSISTENT LONG-TERM & SELF-LEARNING MEMORY:`,
-    `Preferred Honorific: ${memoryState.preferences.commanderTitle}`,
+    memoryState.preferences.userFirstName ? `User first name: ${memoryState.preferences.userFirstName}. Use it naturally now and then, not in every sentence.` : '',
     `Learning Streak: ${memoryState.learningStats.streakDays} day(s) · ${memoryState.learnedFacts.length} learned fact(s)`,
     `Alert Thresholds: CPU > ${memoryState.preferences.watchThresholds.cpu}%, RAM > ${memoryState.preferences.watchThresholds.memory}%, Battery < ${memoryState.preferences.watchThresholds.battery}%`,
-    topLearned ? `Learned Commander Preferences, Habits & Facts:\n${topLearned}` : '',
+    topLearned ? `Learned user preferences, Habits & Facts:\n${topLearned}` : '',
     recentJournal ? `Recent Daily Reflections:\n${recentJournal}` : '',
     ctxLines ? `Active Project & User Context:\n${ctxLines}` : '',
     recentDiag ? `Recent Diagnostics:\n${recentDiag}` : '',
@@ -825,7 +826,7 @@ async function computePredictiveIntent(deepSynthesis = false): Promise<{
 }> {
   const now = new Date();
   const hour = now.getHours();
-  const title = memoryState.preferences.commanderTitle;
+  const title = memoryState.preferences.userFirstName || '';
   const openWindows = await refreshOpenWindowsQuick();
   const specs = lastValidSpecs;
   const recentCtx = memoryState.projectContext.slice(-4).map((c) => c.note);
@@ -1137,8 +1138,7 @@ async function runProactiveWatchCycle() {
   try {
     const specs = await collectRealTimeSpecs();
     const { cpu, memory, battery } = memoryState.preferences.watchThresholds;
-    const title = memoryState.preferences.commanderTitle.toLowerCase();
-
+  
     if (specs.cpu.usage_percent >= cpu) {
       pushProactiveAlert({
         severity: specs.cpu.usage_percent >= 95 ? 'critical' : 'warning',
@@ -2365,7 +2365,7 @@ async function executeServerTool(name: string, args: any): Promise<any> {
         const focus = String(args?.action || 'start').toLowerCase() === 'stop' ? stopFocus() : startFocus(Number(args?.durationMinutes || args?.minutes || 25));
         steps.push({ tool: 'focus_timer', result: { status: 'success', focus, message: focus.active ? `Focus timer started for ${focus.durationMinutes} minutes.` : 'Focus timer stopped.' } });
       } else if (protocolName === 'morning_briefing') {
-        const { reply, specs } = await morningBriefingReply(memoryState.preferences.commanderTitle);
+        const { reply, specs } = await morningBriefingReply(memoryState.preferences.userFirstName || '');
         steps.push({ tool: 'morning_briefing', result: { status: 'success', message: reply, specs } });
       } else {
         steps.push({
@@ -2618,7 +2618,7 @@ async function morningBriefingReply(title: string) {
   const notes = memoryState.projectContext.slice(-3).map((c) => c.note).filter(Boolean);
   const focus = focusStatus();
   const parts = [
-    `Good ${now.getHours() < 12 ? 'morning' : now.getHours() < 18 ? 'afternoon' : 'evening'}. It is ${now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })} at ${now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`,
+    `Good ${now.getHours() < 12 ? 'morning' : now.getHours() < 18 ? 'afternoon' : 'evening'}${title ? `, ${title}` : ''}. It is ${now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })} at ${now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`,
     `System: CPU ${specs.cpu.usage_percent} percent, memory ${specs.memory.usage_percent} percent, disk ${specs.disk.free_gb} GB free${specs.battery.present ? `, battery ${specs.battery.percent} percent` : ''}.`,
     focus.active ? `Focus session running: ${focus.task}, ${Math.ceil(focus.remainingSeconds / 60)} minutes left.` : 'No focus session is running. Say focus for 25 minutes to start one.',
     notes.length ? `Recent notes: ${notes.join(' ')}` : 'No saved task notes yet. Tell me a task and I will keep it in local memory.',
@@ -2654,6 +2654,7 @@ function localVisionAnalysis(cleanBase64: string, mime: string, autoMode = false
 let lastPlanId: string | null = null;
 async function handleLocalFeature(message: string, title: string): Promise<any | null> {
   const lower = message.trim().toLowerCase();
+  if (/^(hi|hello|hey|good (morning|afternoon|evening))\b/.test(lower)) return { reply: atlasGreeting(title), toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
   if (/(which (ai )?provider|ai providers|provider status|what model|which model)/.test(lower)) {
     const status = providerStatus();
     const reply = status.selected === 'local'
@@ -2891,10 +2892,8 @@ app.delete('/api/memory/context/:id', (req: Request, res: Response) => {
 });
 
 app.post('/api/memory/preference', (req: Request, res: Response) => {
-  const { commanderTitle, watchThresholds, atlasModel, autoLearningEnabled } = req.body || {};
-  if (commanderTitle === 'Sir' || commanderTitle === 'Madam') {
-    memoryState.preferences.commanderTitle = commanderTitle;
-  }
+  const { userFirstName, watchThresholds, atlasModel, autoLearningEnabled } = req.body || {};
+  if (typeof userFirstName === 'string') memoryState.preferences.userFirstName = userFirstName.trim().slice(0, 40);
   if (typeof atlasModel === 'string' && ALLOWED_ATLAS_MODELS.includes(atlasModel as AtlasModelId)) {
     memoryState.preferences.atlasModel = atlasModel as AtlasModelId;
   }
@@ -2953,7 +2952,7 @@ app.delete('/api/memory', (_req: Request, res: Response) => {
 
 // Real-Time Vision Frame Staging & Analysis
 app.post('/api/vision/analyze', async (req: Request, res: Response) => {
-  const { imageBase64, mimeType, prompt, autoMode, commanderTitle } = req.body || {};
+  const { imageBase64, mimeType, prompt, autoMode, userFirstName } = req.body || {};
   if (!imageBase64 || typeof imageBase64 !== 'string') {
     return res.status(400).json({ error: 'imageBase64 is required' });
   }
@@ -2969,7 +2968,7 @@ app.post('/api/vision/analyze', async (req: Request, res: Response) => {
     capturedAt: Date.now(),
   };
 
-  const titleCap = commanderTitle === 'Madam' ? 'Madam' : memoryState.preferences.commanderTitle;
+  const titleCap = String(userFirstName || memoryState.preferences.userFirstName || '').trim().slice(0, 40);
   const visionPrompt = autoMode
     ? `You are Atlas performing background visual screen monitoring for the user. Inspect this screen capture. If there is an error message, crash dialog, build failure, or critical status change, describe it crisply in 1-2 sentences and begin with "ALERT:". Otherwise respond strictly with "NOMINAL".`
     : prompt ||
@@ -3150,7 +3149,7 @@ function requestProviderOverride(settings: any) {
 
 // Voice route. Atlas Cloud or OpenAI provider voice, browser fallback.
 async function synthesizeSpeechHandler(req: Request, res: Response) {
-  const { text, commanderTitle, providerSettings } = req.body || {};
+  const { text, userFirstName, providerSettings } = req.body || {};
   if (!text || typeof text !== 'string' || !text.trim()) {
     return res.status(400).json({ error: 'Text required' });
   }
@@ -3169,16 +3168,13 @@ async function synthesizeSpeechHandler(req: Request, res: Response) {
     return res.status(400).json({ error: 'No speakable text provided' });
   }
 
-  const activeTitleForVoice =
-    commanderTitle === 'Madam' || commanderTitle === 'madam'
-      ? 'Madam'
-      : memoryState.preferences.commanderTitle;
+  const activeTitleForVoice = String(userFirstName || memoryState.preferences.userFirstName || '').trim().slice(0, 40);
   const chosenProvider = normalizeProviderId(providerSettings?.provider);
 
   // Atlas Cloud voice. The key lives on the cloud server, not here.
   if (chosenProvider === null && String(providerSettings?.provider || '').toLowerCase() === 'cloud') {
     try {
-      const out = await cloudProxy('/api/cloud/tts', providerSettings, { text: cleanText, commanderTitle });
+      const out = await cloudProxy('/api/cloud/tts', providerSettings, { text: cleanText, userFirstName: activeTitleForVoice });
       if (out?.audio) {
         res.setHeader('Content-Type', out.contentType || 'audio/mpeg');
         res.setHeader('Content-Length', out.audio.length);
@@ -3233,7 +3229,7 @@ app.post('/api/chat', async (req: Request, res: Response) => {
     message,
     history,
     deviceCoords,
-    commanderTitle,
+    userFirstName,
     screenFrame,
     atlasModel,
     permissions,
@@ -3304,10 +3300,8 @@ app.post('/api/chat', async (req: Request, res: Response) => {
     return null;
   };
 
-  const titleCap = commanderTitle === 'Madam' || commanderTitle === 'madam' ? 'Madam' : 'Sir';
-  if (memoryState.preferences.commanderTitle !== titleCap) {
-    memoryState.preferences.commanderTitle = titleCap;
-  }
+  const titleCap = String(userFirstName || '').trim().slice(0, 40);
+  if (titleCap) memoryState.preferences.userFirstName = titleCap;
 
   // Stage incoming screen frame if supplied
   if (typeof screenFrame === 'string' && screenFrame.startsWith('data:image/')) {
@@ -3327,7 +3321,6 @@ app.post('/api/chat', async (req: Request, res: Response) => {
     role: 'user',
     content: message.trim(),
     timestamp: nowTime,
-    commanderTitle: titleCap,
   });
   saveMemory(memoryState);
 
@@ -3342,7 +3335,7 @@ app.post('/api/chat', async (req: Request, res: Response) => {
   const startedAt = Date.now();
   const finish = (payload: any) => {
     const reply = String(payload.reply || '');
-    memoryState.directives.push({ id: `dir-a-${Date.now()}`, role: 'assistant', content: reply, timestamp: nowTime, commanderTitle: titleCap, tools: (payload.toolCalls || []).map((t: any) => t.name || t) });
+    memoryState.directives.push({ id: `dir-a-${Date.now()}`, role: 'assistant', content: reply, timestamp: nowTime, tools: (payload.toolCalls || []).map((t: any) => t.name || t) });
     saveMemory(memoryState);
     return res.json({
       ...payload,
@@ -3379,8 +3372,7 @@ app.post('/api/chat', async (req: Request, res: Response) => {
         message: command,
         history: historyTurns.slice(-10),
         context: { summary: context.summary },
-        commanderTitle: titleCap,
-      });
+          });
       const reply = String(out?.reply || '').trim();
       if (!reply) throw new Error('Atlas Cloud returned an empty reply.');
       return finish({ reply, toolCalls: [], chainedSteps: 0, modelUsed: out.modelUsed || 'atlas-cloud', provider: 'cloud', localMode: false });
@@ -3477,7 +3469,7 @@ app.post('/api/providers/test', async (req: Request, res: Response) => {
       const out = await cloudProxy('/api/cloud/chat', req.body, {
         message: 'Reply with exactly: OK',
         history: [],
-        commanderTitle: 'Sir',
+        userFirstName: '',
       });
       return res.json({ status: 'success', ok: true, provider: 'cloud', message: `Atlas Cloud works. You are signed in and no key was needed. Model: ${out.modelUsed || 'atlas-cloud'}.` });
     }
@@ -3508,7 +3500,7 @@ app.post('/api/cloud/chat', async (req: Request, res: Response) => {
     return res.status(503).json({ status: 'error', message: 'Atlas Cloud has no AI provider configured on the server yet.' });
   }
   try {
-    const title = req.body?.commanderTitle === 'Madam' ? 'Madam' : 'Sir';
+    const title = String(req.body?.userFirstName || '').trim().slice(0, 40);
     const out = await chatWithProvider(provider, {
       message,
       history: Array.isArray(req.body?.history) ? req.body.history.slice(-10) : [],
@@ -3524,7 +3516,7 @@ app.post('/api/cloud/tts', async (req: Request, res: Response) => {
     return res.status(401).json({ status: 'error', message: 'Atlas Cloud sign in required.' });
   }
   // Reuse the voice handler with server environment keys only.
-  req.body = { text: req.body?.text, commanderTitle: req.body?.commanderTitle };
+  req.body = { text: req.body?.text, userFirstName: req.body?.userFirstName };
   return synthesizeSpeechHandler(req, res);
 });
 app.get('/api/atlas/skills', (_req: Request, res: Response) => {
@@ -3691,10 +3683,10 @@ app.post('/api/demo/run', (_req: Request, res: Response) => {
 app.get('/api/system-check', async (_req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
   const specs = await collectRealTimeSpecs();
-  return res.json({ status: 'success', specs, message: systemCheckReply(specs, memoryState.preferences.commanderTitle) });
+  return res.json({ status: 'success', specs, message: systemCheckReply(specs, memoryState.preferences.userFirstName || '') });
 });
 app.get('/api/briefing/morning', async (_req: Request, res: Response) => {
-  const { reply, specs } = await morningBriefingReply(memoryState.preferences.commanderTitle);
+  const { reply, specs } = await morningBriefingReply(memoryState.preferences.userFirstName || '');
   return res.json({ status: 'success', briefing: reply, message: reply, specs, focus: focusStatus() });
 });
 
