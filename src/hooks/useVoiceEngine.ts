@@ -338,7 +338,7 @@ export function useVoiceEngine({
       const recognition = new SpeechRecognition();
       recognition.continuous = true;
       recognition.interimResults = true;
-      recognition.lang = 'en-US';
+      recognition.lang = window.localStorage.getItem('atlas.language.v1') === 'sw' ? 'sw-KE' : 'en-CA';
 
       recognition.onstart = () => {
         recognitionRunningRef.current = true;
