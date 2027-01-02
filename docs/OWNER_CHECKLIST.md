@@ -41,18 +41,39 @@ GitHub flagged possible secrets in this repo in December 2026.
 Deleting a file does not clean history. Treat every key that was
 ever committed as exposed until it is rotated.
 
-1. In each provider console, create a new key, update the host
-   environment, redeploy, test, then revoke the old key. Providers
-   to check: OpenAI, Anthropic, OpenRouter, Google OAuth client
-   secret, Firebase, and any token in the GitHub alert.
-2. Rotate `ATLAS_CLOUD_TOKEN` and `ATLAS_ADMIN_TOKEN` the same way.
-3. Turn on provider billing caps and spend alerts before inviting
+Audit on 2 January 2027 scanned all 129 commits then on GitHub
+main plus local history, types only, no values printed. The only
+credential shaped item ever committed was the Firebase web config
+in `firebase-applet-config.json`, since removed and now blocked by
+the secret scan. No OpenAI, Anthropic, OpenRouter, Google OAuth
+client secret, GitHub token, or private key pattern was found in
+history. Still check the December 2026 GitHub alert itself, since
+only the alert names the exact item GitHub saw.
+
+1. Firebase web API key, the one item found. A Firebase web key is
+   an identifier, not a server secret, but it was public. In Google
+   Cloud Console, APIs and Services, Credentials, restrict that key
+   to the Atlas production domains and only the APIs Atlas uses, or
+   create a replacement key, update `VITE_FIREBASE_API_KEY` and
+   `FIREBASE_WEB_API_KEY` in Cloudflare, redeploy, test sign in,
+   then delete the old key. Restricting first is the safe order.
+2. Google OAuth client secret. Create a new secret for the AtlasWeb
+   client, paste it straight into Cloudflare as
+   `GOOGLE_OAUTH_CLIENT_SECRET`, redeploy, test Connect Google,
+   then disable the old secret.
+3. Any provider key ever used with Atlas, OpenAI, Anthropic, or
+   OpenRouter, even if not found in history. If it was ever pasted
+   into a file, screenshot, or chat, create a new key, update the
+   host environment, redeploy, test, then revoke the old key. Set
+   billing caps and spend alerts in each console.
+4. Rotate `ATLAS_CLOUD_TOKEN` and `ATLAS_ADMIN_TOKEN` the same way, in Cloudflare variables and secrets only.
+5. Turn on provider billing caps and spend alerts before inviting
    the public.
-4. Decide with care before any history rewrite. Rewriting history
+6. Decide with care before any history rewrite. Rewriting history
    breaks clones and links, and it does not unexpose a key. Rotation
    first, always. Rewrite or replace the repo only after rotation,
    and only with a clear plan for collaborators.
-5. Keep `npm run check:secrets` in CI. It scans tracked files for
+7. Keep `npm run check:secrets` in CI. It scans tracked files for
    common key shapes and tracked env files.
 
 ## 3. Google verification
