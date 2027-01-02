@@ -1,7 +1,7 @@
 {
   "name": "atlas-ai",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -13,7 +13,11 @@
     "lint": "tsc --noEmit",
     "start:desktop": "electron .",
     "package": "npm run build && electron-builder --dir",
-    "dist": "npm run build && electron-builder"
+    "dist": "npm run build && electron-builder",
+    "dist:win": "npm run build && electron-builder --win nsis",
+    "dist:mac": "npm run build && electron-builder --mac dmg",
+    "dist:linux": "npm run build && electron-builder --linux AppImage deb",
+    "cloud:health": "node -e \"fetch((process.env.ATLAS_CLOUD_URL||'http://localhost:3000')+'/api/cloud/health').then(r=>r.json()).then(x=>console.log(JSON.stringify(x,null,2))).catch(e=>{console.error(e.message);process.exit(1)})\""
   },
   "dependencies": {
     "@google/genai": "^3.7.0",
@@ -49,11 +53,13 @@
     "electron": "^45.8.3",
     "electron-builder": "^26.18.0"
   },
-  "description": "Atlas, a desktop AI assistant you talk to at your computer.",
+  "description": "Atlas, a desktop AI assistant for anybody who uses the internet. Talk to it, give it a goal, approve the steps that matter.",
   "main": "electron/main.cjs",
   "build": {
     "appId": "com.avanmakerspace.atlas",
     "productName": "Atlas",
+    "artifactName": "Atlas-${version}-${os}-${arch}.${ext}",
+    "copyright": "Copyright Divine Akena, Avan Makerspace",
     "files": [
       "dist/**",
       "electron/**",
@@ -64,23 +70,76 @@
       "node_modules/**"
     ],
     "directories": {
-      "output": "release"
+      "output": "release",
+      "buildResources": "build"
     },
+    "asar": true,
+    "compression": "maximum",
     "linux": {
       "target": [
-        "AppImage"
-      ]
+        "AppImage",
+        "deb"
+      ],
+      "category": "Utility",
+      "synopsis": "Desktop AI assistant you talk to",
+      "description": "Atlas helps anybody who uses the internet: voice, planning with approval gates, files, email drafts, data tools, memory, and learning from feedback.",
+      "icon": "public/pwa-512x512.png",
+      "maintainer": "Divine Akena, Avan Makerspace"
     },
     "win": {
       "target": [
-        "nsis"
-      ]
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "public/pwa-512x512.png",
+      "publisherName": "Avan Makerspace"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Atlas",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false
     },
     "mac": {
       "target": [
-        "dmg"
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "category": "public.app-category.productivity",
+      "icon": "public/pwa-512x512.png",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "darkModeSupport": true
+    },
+    "dmg": {
+      "title": "Atlas ${version}",
+      "contents": [
+        {
+          "x": 130,
+          "y": 220
+        },
+        {
+          "x": 410,
+          "y": 220,
+          "type": "link",
+          "path": "/Applications"
+        }
       ]
     }
   },
-  "author": "Divine Akena, Avan Makerspace"
+  "author": "Divine Akena, Avan Makerspace",
+  "homepage": "https://github.com/DivineJay-254/Atlas"
 }

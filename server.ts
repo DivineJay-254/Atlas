@@ -48,12 +48,26 @@ import {
   updateTask,
 } from './src/services/planner.ts';
 import {
+  analyzeImageWithProvider,
   chatWithProvider,
   normalizeProviderId,
   providerStatus,
   selectedProviderId,
   testProvider,
 } from './src/services/providers.ts';
+import {
+  connectionCallback,
+  connectionStatus,
+  startConnection,
+} from './src/services/connections.ts';
+import {
+  addBetaInterest,
+  addFeedback,
+  betaInfo,
+  learningContextForPrompt,
+  learningSummary,
+  listFeedback,
+} from './src/services/learning.ts';
 import type {
   BridgeHandshakePayload,
   DailyReflection,
@@ -1265,7 +1279,7 @@ const toolDeclarations: FunctionDeclaration[] = [
   {
     name: 'analyze_screen_content',
     description:
-      'Inspects the latest live screen frame (if shared/uploaded) using Gemini Vision to read on-screen errors, open windows, or UI coordinates.',
+      'Inspects the latest live screen frame (if shared/uploaded) using the configured vision provider to read on-screen errors, open windows, or UI coordinates.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -1878,7 +1892,7 @@ async function executeServerTool(name: string, args: any): Promise<any> {
       return {
         status: 'success',
         message: hasLiveFrame
-          ? 'Live browser screen frame acquired and staged for Gemini Vision analysis.'
+          ? 'Live browser screen frame acquired and staged for vision provider analysis.'
           : `Screen capture dispatched to Windows Agent (${queued.id}). Enable Screen Vision in the HUD for live browser frame inspection.`,
         has_live_frame: Boolean(hasLiveFrame),
         file_path: `C:\\Atlas\\captures\\screenshot_${Date.now()}.png`,
@@ -2669,8 +2683,8 @@ function localVisionAnalysis(cleanBase64: string, mime: string, autoMode = false
   const sizeKb = Math.max(1, Math.round(buf.length / 1024));
   const sizeText = dims ? `${dims.width} by ${dims.height} pixels` : 'unknown dimensions';
   const analysis = autoMode
-    ? `Local vision check: frame received, ${sizeText}, ${sizeKb} KB. No local alert rule was triggered. Add a Gemini key for semantic screen reading.`
-    : `Computer vision is working locally. I captured a ${sizeText} frame, ${sizeKb} KB, and the preview is shown in Atlas. Local mode can confirm capture, size, and format. It cannot honestly name objects or read text in the image. Add a Gemini key for full scene and screen analysis.`;
+    ? `Local vision check: frame received, ${sizeText}, ${sizeKb} KB. No local alert rule was triggered. Connect a vision capable AI provider for semantic screen reading.`
+    : `Computer vision is working locally. I captured a ${sizeText} frame, ${sizeKb} KB, and the preview is shown in Atlas. Local mode can confirm capture, size, and format. It cannot honestly name objects or read text in the image. Connect a vision capable AI provider, Gemini, OpenAI, Claude, OpenRouter, Groq, or local Ollama, for full scene and screen analysis.`;
   return { status: 'success', analysis, isNominal: Boolean(autoMode), isAlert: false, modelUsed: 'local-vision', localMode: true, image: { mimeType: mime, sizeKb, width: dims?.width ?? null, height: dims?.height ?? null } };
 }
 let lastPlanId: string | null = null;
@@ -2686,6 +2700,27 @@ async function handleLocalFeature(message: string, title: string): Promise<any |
   if (/(run (the )?demo|demo mode|show me a demo|try (a )?demo)/.test(lower)) {
     const demo = runDemo();
     return { reply: `${demo.summary} ${title}, say make a plan to organize my Downloads to see approval gates, or what can you do for the full skills list.`, demo, toolCalls: [], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
+  }
+  if (/(beta|test atlas|early access|join.*test)/.test(lower)) {
+    const beta = betaInfo();
+    return { reply: `${beta.summary} Open the Beta tab in Atlas, run the demo, try one real goal, then send feedback. Feedback becomes lessons Atlas uses next time.`, beta, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
+  }
+  if (/(connect (my )?(email|gmail|outlook|calendar)|email connection|calendar connection)/.test(lower)) {
+    const status = connectionStatus();
+    const lines = status.providers.map((p) => `${p.label}: ${p.state === 'ready_to_connect' ? 'ready to connect' : 'setup needed by the operator'}`).join('. ');
+    return { reply: `Email and calendar connections, ${title}. ${lines}. Atlas asks for read and draft access only, and sending always needs your approval. Until a connection is set up, I can draft email for your review.`, connections: status, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
+  }
+  const feedbackMatch = message.trim().match(/^(?:feedback|that was helpful|that was not helpful|learn from this)[:\s]+(.+)$/i);
+  if (feedbackMatch) {
+    const entry = addFeedback({ kind: lower.includes('not helpful') ? 'not_helpful' : lower.includes('helpful') ? 'helpful' : 'correction', text: feedbackMatch[1], context: 'voice or chat feedback' });
+    return { reply: `Thank you, ${title}. Feedback saved as a lesson: ${entry.text}`, feedback: entry, learning: learningSummary(), toolCalls: [], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
+  }
+  if (/(what have you learned|learning summary|your lessons)/.test(lower)) {
+    const summary = learningSummary();
+    const reply = summary.lessons.length
+      ? `Here is what I have learned from feedback, ${title}: ${summary.lessons.slice(0, 5).join(' ')}`
+      : `No feedback lessons yet, ${title}. Tell me feedback, then what worked or what to do better, and I will learn from it.`;
+    return { reply, learning: summary, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
   }
   if (/(what can you do|your skills|skills registry|list (your )?skills)/.test(lower)) {
     const skills = listSkills();
@@ -2768,7 +2803,7 @@ async function handleLocalFeature(message: string, title: string): Promise<any |
     return { reply, focus, toolCalls: [{ name: 'run_protocol', args: { protocol_name: 'focus_protocol', action: 'start', durationMinutes: focus.durationMinutes }, result: { status: 'success', protocol_name: 'focus_protocol', message: reply, focus } }], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
   }
   if (/(computer vision|screen vision|camera|what do you see|analyze (the )?screen)/.test(lower)) {
-    const reply = `Computer vision is ready, ${title}. Tap Computer Vision to start the camera or screen share, allow permission, then tap Analyze. Local mode confirms capture and shows the preview. Full object and text reading needs a Gemini key.`;
+    const reply = `Computer vision is ready, ${title}. Tap Computer Vision to start the camera or screen share, allow permission, then tap Analyze. Local mode confirms capture and shows the preview. Full object and text reading needs a vision capable AI provider.`;
     return { reply, vision: { ready: true, localMode: !apiKey }, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
   }
   if (/(emergency stop|stop atlas|halt atlas)/.test(lower)) {
@@ -2970,51 +3005,40 @@ app.post('/api/vision/analyze', async (req: Request, res: Response) => {
     capturedAt: Date.now(),
   };
 
-  if (!aiClient || !apiKey) {
-    return res.json(localVisionAnalysis(cleanBase64, cleanMime, Boolean(autoMode)));
-  }
-
   const titleCap = commanderTitle === 'Madam' ? 'Madam' : memoryState.preferences.commanderTitle;
   const visionPrompt = autoMode
     ? `You are Atlas performing background visual screen monitoring for ${titleCap}. Inspect this screen capture. If there is an error message, crash dialog, build failure, or critical status change, describe it crisply in 1-2 sentences and begin with "ALERT:". Otherwise respond strictly with "NOMINAL".`
     : prompt ||
-      `Analyze this workstation screen capture for ${titleCap}. Identify open applications, any visible errors or warnings, and concise recommended actions in 1-3 crisp sentences.`;
+      `Analyze this image or workstation screen capture for ${titleCap}. Identify what is visible, any errors or warnings, readable text that matters, and concise recommended actions in 1-3 crisp sentences.`;
 
-  const preferredModel = memoryState.preferences.atlasModel || normalizeAtlasModel(process.env.ATLAS_MODEL);
-  const models = Array.from(new Set([preferredModel, 'gemini-4-hydrogen', 'gemini-3.1-flash-lite']));
-
-  for (const modelName of models) {
+  // Screen vision through any provider. Bring your own key settings from
+  // the browser win for this request only. Otherwise the server provider
+  // is used. Local capture confirmation is the honest fallback.
+  const requestedProvider = normalizeProviderId(req.body?.providerSettings?.provider || req.body?.provider);
+  const providerId = requestedProvider && requestedProvider !== 'local' ? requestedProvider : selectedProviderId();
+  if (providerId !== 'local') {
     try {
-      const response = await aiClient.models.generateContent({
-        model: modelName,
-        contents: {
-          parts: [
-            { inlineData: { mimeType: cleanMime, data: cleanBase64 } },
-            { text: visionPrompt },
-          ],
-        },
-        config: {
-          systemInstruction: `${ATLAS_SYSTEM_INSTRUCTION}\nOperator Address: '${titleCap}'.\n${buildMemoryContextPrompt()}`,
-        },
-      });
-
-      const analysis = (response.text || '').trim();
-      const isAlert = autoMode && analysis.toUpperCase().startsWith('ALERT:');
+      const out = await analyzeImageWithProvider(providerId, {
+        imageBase64: cleanBase64,
+        mimeType: cleanMime,
+        prompt: visionPrompt,
+      }, { apiKey: String(req.body?.providerSettings?.apiKey || ''), baseUrl: String(req.body?.providerSettings?.baseUrl || ''), model: String(req.body?.providerSettings?.visionModel || '') });
+      const isAlert = autoMode && out.analysis.toUpperCase().startsWith('ALERT:');
       return res.json({
         status: 'success',
-        analysis: isAlert ? analysis.replace(/^ALERT:\s*/i, '') : analysis,
+        analysis: isAlert ? out.analysis.replace(/^ALERT:\s*/i, '') : out.analysis,
         isNominal: autoMode && !isAlert,
         isAlert,
-        modelUsed: modelName,
+        modelUsed: `${out.provider}:${out.model}`,
+        provider: out.provider,
       });
     } catch (err: any) {
-      console.warn(`Vision model ${modelName} error:`, err?.status, err?.message?.slice(0, 120));
+      console.warn(`Vision provider ${providerId} error:`, String(err?.message || err).slice(0, 160));
     }
   }
 
   return res.json(localVisionAnalysis(cleanBase64, cleanMime, Boolean(autoMode)));
 });
-
 // Weather Proxy Route (Free Open-Meteo API with Device Geolocation, no key required)
 app.get('/api/weather', async (req: Request, res: Response) => {
   let lat = Number(req.query.lat);
@@ -3745,7 +3769,7 @@ app.post('/api/cloud/chat', async (req: Request, res: Response) => {
     const out = await chatWithProvider(provider, {
       message,
       history: Array.isArray(req.body?.history) ? req.body.history.slice(-8) : [],
-      system: `${ATLAS_SYSTEM_INSTRUCTION}\nAddress the user as '${title}'. The user signed in to Atlas Cloud and handles no keys. Local Atlas skills and approval gates run on their computer.`,
+      system: `${ATLAS_SYSTEM_INSTRUCTION}\nAddress the user as '${title}'. The user signed in to Atlas Cloud and handles no keys. Local Atlas skills and approval gates run on their computer. ${learningContextForPrompt()}`,
     });
     return res.json({ status: 'success', reply: out.reply, modelUsed: `${out.provider}:${out.model}`, provider: 'cloud' });
   } catch (err: any) {
@@ -3931,6 +3955,63 @@ app.get('/api/briefing/morning', async (_req: Request, res: Response) => {
   return res.json({ status: 'success', briefing: reply, message: reply, specs, focus: focusStatus() });
 });
 
+// Atlas Cloud health. Safe for uptime checks. Reports configuration
+// status only, never key or token values.
+app.get('/api/cloud/health', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const provider = providerStatus();
+  return res.json({
+    status: 'ok',
+    service: 'atlas-cloud',
+    provider: provider.selected,
+    providerLabel: provider.selectedLabel,
+    providerConfigured: provider.configured,
+    model: provider.model,
+    cloudTokenConfigured: Boolean(String(process.env.ATLAS_CLOUD_TOKEN || '').trim()),
+    readyForUsers: provider.selected !== 'local' && provider.configured && Boolean(String(process.env.ATLAS_CLOUD_TOKEN || '').trim()),
+    note: 'Users sign in and never handle a key. Put an auth gateway, rate limits, and a provider billing cap in front of Atlas Cloud.',
+    timestamp: new Date().toISOString(),
+    uptimeSeconds: Math.round(process.uptime()),
+  });
+});
+
+// Email and calendar connections. OAuth scaffolding with no secrets in
+// the app. Read and draft scopes only. Sending always needs approval.
+app.get('/api/connections', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  return res.json(connectionStatus());
+});
+app.post('/api/connections/:provider/start', (req: Request, res: Response) => {
+  try { return res.json(startConnection(String(req.params.provider || ''))); }
+  catch (err: any) { return res.status(400).json({ status: 'error', message: String(err?.message || err) }); }
+});
+app.get('/api/connections/:provider/callback', (req: Request, res: Response) => {
+  try { return res.json(connectionCallback(String(req.params.provider || ''), req.query as Record<string, unknown>)); }
+  catch (err: any) { return res.status(400).json({ status: 'error', message: String(err?.message || err) }); }
+});
+
+// Learning loop and beta testers. Feedback stays local and becomes
+// inspectable lessons. Atlas is for anybody who uses the internet.
+app.get('/api/learning/feedback', (_req: Request, res: Response) => {
+  return res.json({ status: 'success', feedback: listFeedback().slice(0, 50) });
+});
+app.post('/api/learning/feedback', (req: Request, res: Response) => {
+  try {
+    const entry = addFeedback(req.body || {});
+    return res.json({ status: 'success', entry, summary: learningSummary(), message: 'Feedback saved. Atlas will use it as a lesson.' });
+  } catch (err: any) { return res.status(400).json({ status: 'error', message: String(err?.message || err) }); }
+});
+app.get('/api/learning/summary', (_req: Request, res: Response) => {
+  return res.json(learningSummary());
+});
+app.get('/api/beta', (_req: Request, res: Response) => res.json(betaInfo()));
+app.post('/api/beta/interest', (req: Request, res: Response) => {
+  try {
+    const entry = addBetaInterest(req.body || {});
+    return res.json({ status: 'success', entry, message: 'Beta interest saved on this computer. Thank you for testing Atlas.' });
+  } catch (err: any) { return res.status(400).json({ status: 'error', message: String(err?.message || err) }); }
+});
+
 app.get('/api/health', async (_req: Request, res: Response) => {
   const caps = await getOsCapabilities();
   return res.json({
@@ -3938,6 +4019,10 @@ app.get('/api/health', async (_req: Request, res: Response) => {
     platform: caps.platform,
     osLabel: caps.osLabel,
     bridgePort: BRIDGE_PORT,
+    provider: providerStatus().selected,
+    cloudReady: providerStatus().selected !== 'local' && Boolean(String(process.env.ATLAS_CLOUD_TOKEN || '').trim()),
+    connections: connectionStatus().providers.map((p) => ({ id: p.id, state: p.state })),
+    learning: { totalFeedback: learningSummary().totalFeedback },
     uptimeSeconds: Math.round(process.uptime()),
     timestamp: new Date().toISOString(),
   });

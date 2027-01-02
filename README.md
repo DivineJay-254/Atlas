@@ -4,7 +4,7 @@
 
 Most assistants answer questions. Atlas does work. Ask it to organize your Downloads, clean a client spreadsheet, draft an email, check your system, or open your browser and get started. Atlas shows you the plan first, pauses before it clicks, types, or moves a file, and reports back what it did. Nothing happens behind your back. Every action is written to an audit log you can read.
 
-Atlas was built by Divine Akena, founder of Avan Makerspace, from real data work: processing, cleaning, annotation, labelling, entry, validation, and quality assurance. That is why data tools are first class in Atlas, not an afterthought. If your job is data, Atlas speaks your language.
+Atlas is for anybody who uses the internet and needs help: students, creators, small business owners, freelancers, newcomers, job seekers, parents, and busy people at home. It was built by Divine Akena, founder of Avan Makerspace, from real data work, so data tools are first class too. Data is one strength, not the limit. Atlas has a brain that thinks, plans, learns from feedback, and improves.
 
 ## What Atlas does
 
@@ -15,6 +15,9 @@ Atlas was built by Divine Akena, founder of Avan Makerspace, from real data work
 - **Files without fear.** The organizer previews every move first. You approve, then files move into category folders. Organize never deletes.
 - **Email drafts.** Atlas drafts the message and opens it in your mail app. You review and send. Atlas never sends on its own.
 - **Memory and a task queue.** Tell Atlas what to remember. Queue tasks and track their status, so work is managed instead of forgotten.
+- **Learning loop.** Rate a result, correct Atlas, or state a preference. Feedback becomes local lessons Atlas uses next time. Ask: **what have you learned**.
+- **Optional Hey Atlas wake word.** Off by default for privacy. Turn it on in Settings if you want hands free start, or keep push to talk.
+- **Email and calendar connections.** Google and Microsoft OAuth scaffolding with read and draft scopes. Atlas drafts, you approve sending.
 - **Daily essentials.** System check with live CPU, memory, disk, and battery. Morning briefing. Focus timer. Computer vision with camera or screen capture.
 - **Code help in any language**, market analysis help where you approve every trade, and a skills registry that lists exactly what Atlas can do.
 
@@ -143,7 +146,7 @@ Technical users can paste their own key in Settings for Google Gemini, OpenAI, A
 
 Voice works in every path. With no key, Atlas speaks with browser speech. With Atlas Cloud, OpenAI, or Gemini, provider voice is used when available, with browser speech as the fallback. Use **Test voice** in Settings to hear it.
 
-Check the active provider any time by asking Atlas **which AI provider**, or with `GET /api/providers`, which reports configuration status only, never key values. Honest scope: every provider powers chat answers. Local skills, the planner with approval gates, data tools, tasks, memory, and demo work with any provider, and with none. Tool chaining and semantic vision currently run on the Gemini path. If a provider is missing its key, or a request fails, Atlas says why and falls back to local mode instead of going silent.
+Check the active provider any time by asking Atlas **which AI provider**, or with `GET /api/providers`, which reports configuration status only, never key values. Honest scope: every provider powers chat answers. Local skills, the planner with approval gates, data tools, tasks, memory, and demo work with any provider, and with none. Screen vision works through any configured vision capable provider: Gemini, OpenAI, Claude, OpenRouter, Groq, or local Ollama with a vision model such as llava. Set `ATLAS_VISION_MODEL` to choose a specific vision model. If a provider is missing its key, or a request fails, Atlas says why and falls back to local mode instead of going silent.
 
 ### Deploying Atlas Cloud
 
@@ -156,6 +159,58 @@ Atlas Cloud is this same server, deployed once by the publisher, so users just s
 5. Publish the app with `VITE_ATLAS_CLOUD_URL` set to your Atlas Cloud address. That address is public information, not a key. Users open Atlas, choose Atlas Cloud, sign in, and talk.
 
 Self hosting for one person is simpler: deploy, set the provider key and `ATLAS_CLOUD_TOKEN`, then enter the cloud address and that token as the access code in Settings.
+
+## Installers
+
+Atlas is packaged like a normal desktop app. Install, open, talk. First run needs no account and no key.
+
+```bash
+npm run dist:win    # Windows NSIS installer, choose folder, desktop shortcut
+npm run dist:mac    # macOS DMG for Intel and Apple silicon
+npm run dist:linux  # Linux AppImage and deb package
+npm run package     # Unpacked build for testing
+```
+
+Release builds should be code signed on Windows and signed plus notarized on macOS before wide release. See `SECURITY.md`.
+
+## Atlas Cloud health
+
+Operators can check a deployment without exposing secrets:
+
+```bash
+curl https://your-atlas-cloud.example/api/cloud/health
+```
+
+The health response reports provider, model, cloud token configured or not, and ready for users. It never returns key or token values. Full deployment steps are in `docs/ATLAS_CLOUD.md`.
+
+## Email and calendar
+
+Atlas can connect to Google Gmail and Calendar, or Microsoft Outlook and Calendar, through OAuth. The app contains no secrets. An operator sets the client id and redirect address in the server environment. The client secret and refresh tokens stay on the server, encrypted at rest in production.
+
+Scopes are read and draft only. Atlas can read mail and calendar to help plan, and draft replies for review. Sending mail and changing calendar events always need your approval.
+
+```text
+GET  /api/connections
+POST /api/connections/google/start
+POST /api/connections/microsoft/start
+GET  /api/connections/google/callback
+GET  /api/connections/microsoft/callback
+```
+
+Until an operator configures OAuth, Atlas says setup needed and keeps working with drafts and local skills.
+
+## Learning loop
+
+Atlas improves from feedback, in the open:
+
+- Say **feedback: keep answers shorter**, or use the Beta tab form.
+- Corrections and preferences become lessons stored locally in `~/.atlas/feedback.json`.
+- Ask **what have you learned** to review lessons.
+- Lessons guide future answers and plans. Nothing is uploaded by this loop, and Atlas does not rewrite its own code.
+
+## Beta testers
+
+Open the **Beta** tab in Atlas. Run the demo, try one real goal, then send feedback. Beta guidance is in `docs/BETA_TESTERS.md`. The first goal is simple: ten real people, ten real tasks, fix what breaks, then grow.
 
 ## Data work
 
@@ -199,12 +254,19 @@ POST /api/computer/stop       { "stop": true }
 GET  /api/computer/audit      Recent audit log entries
 POST /api/email/draft         { "to": "a@b.com", "subject": "Hello", "purpose": "Thank them and confirm Friday." }
 POST /api/data/csv            { "operation": "clean", "csv": "name,email\nDivine,divine@example.com" }
+GET  /api/cloud/health        Atlas Cloud status, never returns secrets
+GET  /api/connections         Email and calendar connection status
+POST /api/connections/:id/start  Start Google or Microsoft OAuth
+POST /api/learning/feedback   Save feedback as a local lesson
+GET  /api/learning/summary    Lessons, ideas, ratings, recent feedback
+GET  /api/beta                Beta tester information
+POST /api/beta/interest       Save beta interest locally
 GET  /api/system-check        Live system health
 GET  /api/briefing/morning    Morning briefing
 POST /api/focus               { "durationMinutes": 50, "task": "Client data" }
 ```
 
-Voice commands that work in local mode include: run demo, what can you do, make a plan to organize my Downloads, run the plan, approve, remember that the client call is on Friday, what do you remember, add task clean the client list, show my tasks, system check, morning briefing, focus for 50 minutes, preview organize Downloads, open YouTube, emergency stop, and resume Atlas.
+Voice commands that work in local mode include: run demo, what can you do, beta testers, connect email, feedback keep answers shorter, what have you learned, make a plan to organize my Downloads, run the plan, approve, remember that the client call is on Friday, what do you remember, add task clean the client list, show my tasks, system check, morning briefing, focus for 50 minutes, preview organize Downloads, open YouTube, emergency stop, and resume Atlas.
 
 ## Architecture
 
@@ -224,7 +286,7 @@ npm run build
 npm run package
 ```
 
-`npm run package` creates an unpacked desktop build in `release/`. `npm run dist` creates an installer for your current system: AppImage on Linux, NSIS on Windows, DMG on macOS.
+`npm run package` creates an unpacked desktop build in `release/`. Use `npm run dist:win`, `npm run dist:mac`, or `npm run dist:linux` for installers. Sign Windows builds and notarize macOS builds before wide release.
 
 ## About
 
