@@ -58,13 +58,13 @@ export function useVoiceEngine({
 }: UseVoiceEngineOptions): VoiceEngineState {
   // Default ON unless commander says "shut up" or manually toggles mic off
   const [isMicActive, setIsMicActive] = useState(false);
-  const [alwaysOnWakeWord, setAlwaysOnWakeWord] = useState(false);
+  const [alwaysOnWakeWord, setAlwaysOnWakeWord] = useState(() => { try { return localStorage.getItem('atlas-wake-word') === 'on'; } catch { return false; } });
   const [awakeUntil, setAwakeUntil] = useState<number>(0);
   const [interimTranscript, setInterimTranscript] = useState('');
   const [audioLevel, setAudioLevel] = useState(0);
   const [waveformBars, setWaveformBars] = useState<number[]>(DEFAULT_BARS);
   const [wakeStatusNote, setWakeStatusNote] = useState<string>(
-    'Push to talk ready. Tap the mic or press Alt plus Space, then speak.'
+    'Push to talk ready. Tap the mic or press Alt plus Space, then speak. Optional Hey Atlas wake word is off by default.'
   );
 
   const recognitionRef = useRef<any>(null);
@@ -306,7 +306,7 @@ export function useVoiceEngine({
     setIsMicActive(true);
     setAlwaysOnWakeWord(true);
     setAwakeUntil(0);
-    setWakeStatusNote('Push to talk ready. Tap the mic or press Alt plus Space, then speak.');
+    setWakeStatusNote('Hey Atlas wake word on. Say Hey Atlas, then your command. Turn it off any time in Settings.');
     startListeningHardware();
   }, [startListeningHardware]);
 
@@ -487,7 +487,7 @@ export function useVoiceEngine({
               setWakeStatusNote(`Directive captured: "${cleanFinal}"`);
               onVoiceDirectiveRef.current(cleanFinal);
             } else {
-              setWakeStatusNote('Push to talk ready. Tap the mic or press Alt plus Space, then speak.');
+              setWakeStatusNote('Push to talk ready. Tap the mic or press Alt plus Space, then speak. Optional Hey Atlas wake word is off by default.');
             }
           } else {
             if (!meetsDuration || !isMeaningfulSpeech(cleanFinal)) {
@@ -566,8 +566,10 @@ export function useVoiceEngine({
 
   const toggleAlwaysOnWakeWord = () => {
     if (alwaysOnWakeWord) {
-      muteMic('Wake word off. Tap the mic or press Alt plus Space to talk.');
+      try { localStorage.setItem('atlas-wake-word', 'off'); } catch {}
+      muteMic('Hey Atlas wake word off. Tap the mic or press Alt plus Space to talk.');
     } else {
+      try { localStorage.setItem('atlas-wake-word', 'on'); } catch {}
       unmuteMic();
     }
   };
