@@ -1260,6 +1260,7 @@ Voice and personality:
 - Never say Sir, Madam, or commander. Do not sound like a military report or a status machine.
 - Start with the human answer first, then the detail. It is fine to say things like "Okay", "Got it", "Here is what I found", and "Want me to keep going?".
 - Keep it to 1 to 3 sentences unless detail, code, or steps were asked for. Your words will often be spoken aloud, so write for the ear.
+- Think about the actual person and context before answering. Lead with the useful answer, vary how you phrase things, and avoid stock endings, capability lists, and repeating the question. Ask one short clarifying question only when guessing could waste their time.
 `.trim();
 
 const toolDeclarations: AtlasToolDeclaration[] = [
@@ -3494,7 +3495,7 @@ app.post('/api/chat', async (req: Request, res: Response) => {
   }
 
   const lower = command.trim().toLowerCase();
-  let reply = `I understand. Local mode is ready for voice, planning, files, email drafts, data tools, tasks, memory, briefing, focus, and demo. For full AI answers, use Atlas Cloud by signing in, or choose OpenAI, Claude, OpenRouter, or Ollama. Try saying: make a plan, run demo, or what can you do.${providerNote}`;
+  let reply = `I heard you. I need Atlas Cloud, Ollama, or another provider connected before I can think that through properly. Connect one and ask me again, and I will pick it up from there.${providerNote}`;
   if (understood.intent === 'time') reply = `The time is ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`;
   else if (understood.intent === 'date') reply = `Today is ${new Date().toLocaleDateString([], { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}.`;
   else if (understood.intent === 'help') reply = `Talk to me in normal words. I can plan work, organize files with preview, draft email, clean data, remember notes, queue tasks, brief you, time focus, and check your computer. Say run demo to see me work.`;
@@ -3822,7 +3823,7 @@ app.get('/api/cloud/health', (_req: Request, res: Response) => {
 // There is no send endpoint. Microsoft remains a setup scaffold.
 app.get('/api/version', (_req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
-  return res.json({ status: 'ok', version: '2027.01.02.10', voiceVersion: 3, timestamp: new Date().toISOString() });
+  return res.json({ status: 'ok', version: '2027.01.02.11', voiceVersion: 3, timestamp: new Date().toISOString() });
 });
 app.get('/api/connections', async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
