@@ -109,7 +109,7 @@ on Vercel:
 - `ATLAS_CLOUD_URL`, if set on Vercel, updated if it pointed at the
   old Vercel domain
 
-Microsoft connection variables stay optional scaffold settings:
+Microsoft connection variables stay optional until the owner Entra app exists. Without them Atlas reports coming soon:
 `MICROSOFT_OAUTH_CLIENT_ID`, `MICROSOFT_OAUTH_CLIENT_SECRET`, and
 `MICROSOFT_OAUTH_REDIRECT_URI` with a Cloudflare callback address if
 that connection is ever finished.

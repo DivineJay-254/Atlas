@@ -23,6 +23,7 @@ import { hasCloudflareAiBinding } from './_cloudflare_ai.js';
 import { applySecurityHeaders, cleanString, isPlainObject, isValidEmail, rateLimit, recordAuditEvent } from './_security.js';
 import { betaStoreInfo, saveBetaFeedback, saveBetaInterest } from './_beta.js';
 import { calendarList, disconnectGoogle, gmailDraft, gmailList, gmailRead, googleCallback, googleStatusFor, startGoogleConnection } from './_google.js';
+import { disconnectMicrosoft, microsoftCalendarList, microsoftCallback, microsoftStatusFor, outlookDraft, outlookList, outlookRead, startMicrosoftConnection } from './_microsoft.js';
 
 export const ATLAS_BUILD_VERSION = '2027.01.02.13';
 export const ATLAS_VOICE_VERSION = 3;
@@ -344,10 +345,11 @@ async function cloudTts(req, res) {
 async function connections(req, res) {
   const status = connectionStatus();
   const google = await googleStatusFor(req);
+  const microsoft = await microsoftStatusFor(req);
   send(res, {
     ...status,
-    note: 'Google Gmail and Calendar can connect with your approval. Atlas reads and drafts only. Sending mail and changing calendar events always need your approval, and Atlas has no send endpoint.',
-    providers: status.providers.map((p) => (p.id === 'google' ? google : p)),
+    note: 'Google and Microsoft can connect with your approval when configured. Atlas reads and drafts only. Sending mail and changing calendar events always need your approval, and Atlas has no send endpoint.',
+    providers: status.providers.map((p) => (p.id === 'google' ? google : p.id === 'microsoft' ? microsoft : p)),
   });
 }
 
@@ -392,6 +394,50 @@ async function googleGmailDraft(req, res) {
 
 async function googleCalendar(req, res) {
   const out = await calendarList(req);
+  return send(res, out.body, out.status);
+}
+
+async function microsoftStart(req, res) {
+  if (req.method !== 'POST') return send(res, { error: 'POST required' }, 405);
+  const out = await startMicrosoftConnection(req);
+  return send(res, out.body, out.status);
+}
+
+async function microsoftCallbackRoute(req, res) {
+  const url = new URL(req.url || '/', 'http://atlas.local');
+  const out = await microsoftCallback(Object.fromEntries(url.searchParams.entries()));
+  const target = out.ok ? '/?connection=microsoft_connected' : `/?connection=microsoft_error&message=${encodeURIComponent(out.message || 'Microsoft connection failed.')}`;
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Location', target);
+  if (typeof res.redirect === 'function') return res.redirect(302, target);
+  res.status(302);
+  return res.end();
+}
+
+async function microsoftDisconnect(req, res) {
+  if (req.method !== 'POST') return send(res, { error: 'POST required' }, 405);
+  const out = await disconnectMicrosoft(req);
+  return send(res, out.body, out.status);
+}
+
+async function microsoftMail(req, res) {
+  const out = await outlookList(req);
+  return send(res, out.body, out.status);
+}
+
+async function microsoftMailMessage(req, res) {
+  const out = await outlookRead(req);
+  return send(res, out.body, out.status);
+}
+
+async function microsoftMailDraft(req, res) {
+  if (req.method !== 'POST') return send(res, { error: 'POST required' }, 405);
+  const out = await outlookDraft(req);
+  return send(res, out.body, out.status);
+}
+
+async function microsoftCalendar(req, res) {
+  const out = await microsoftCalendarList(req);
   return send(res, out.body, out.status);
 }
 
@@ -702,6 +748,13 @@ const routes = {
   'connections/google/gmail/message': googleGmailMessage,
   'connections/google/gmail/draft': googleGmailDraft,
   'connections/google/calendar': googleCalendar,
+  'connections/microsoft/start': microsoftStart,
+  'connections/microsoft/callback': microsoftCallbackRoute,
+  'connections/microsoft/disconnect': microsoftDisconnect,
+  'connections/microsoft/mail': microsoftMail,
+  'connections/microsoft/mail/message': microsoftMailMessage,
+  'connections/microsoft/mail/draft': microsoftMailDraft,
+  'connections/microsoft/calendar': microsoftCalendar,
   'version': version,
   'demo/run': demoRun,
   'focus': focus,
@@ -752,7 +805,7 @@ function requestRoute(req) {
 }
 
 const RATE_RULES = [
-  [/^(auth\/|admin\/|connections\/google\/(start|disconnect)|cloud\/|providers\/test)/, 'strict', 30, 60_000],
+  [/^(auth\/|admin\/|connections\/(google|microsoft)\/(start|disconnect)|cloud\/|providers\/test)/, 'strict', 30, 60_000],
   [/^(chat|tts\/speak|vision\/analyze|beta\/interest|learning\/feedback)/, 'work', 60, 60_000],
   [/.*/, 'general', 240, 60_000],
 ];
