@@ -24,7 +24,7 @@ import { applySecurityHeaders, cleanString, isPlainObject, isValidEmail, rateLim
 import { betaStoreInfo, saveBetaFeedback, saveBetaInterest } from './_beta.js';
 import { calendarList, disconnectGoogle, gmailDraft, gmailList, gmailRead, googleCallback, googleStatusFor, startGoogleConnection } from './_google.js';
 
-export const ATLAS_BUILD_VERSION = '2027.01.02.10';
+export const ATLAS_BUILD_VERSION = '2027.01.02.11';
 export const ATLAS_VOICE_VERSION = 3;
 
 
@@ -210,8 +210,8 @@ async function chat(req, res) {
     return send(res, full);
   };
 
-  if (/^(hi|hello|hey)\b/.test(lower)) { const greetings = [`Hey${title ? ` ${title}` : ''}, good to see you. What are we doing today?`, `Hey${title ? ` ${title}` : ''}, I'm glad you're here. What can I help with?`, `Hi${title ? ` ${title}` : ''}, good to see you again. What's on your mind?`]; return done({ reply: greetings[new Date().getDate() % greetings.length], toolCalls: [], modelUsed: 'local-mode' }); }
-  if (/^(thank you|thanks)\b/.test(lower)) return done({ reply: `You're welcome. What's next? I'm happy to keep going.`, toolCalls: [], modelUsed: 'local-mode' });
+  if (/^(hi|hello|hey|good morning|good afternoon|good evening)[.! ]*$/.test(lower)) { const greetings = [`Hey${title ? ` ${title}` : ''}, good to see you. What are we doing today?`, `Hey${title ? ` ${title}` : ''}, I'm glad you're here. What can I help with?`, `Hi${title ? ` ${title}` : ''}, good to see you again. What's on your mind?`]; return done({ reply: greetings[new Date().getDate() % greetings.length], toolCalls: [], modelUsed: 'local-mode' }); }
+  if (/^(thank you|thanks|thanks a lot|thank you so much)[.! ]*$/.test(lower)) return done({ reply: `You're welcome. What's next? I'm happy to keep going.`, toolCalls: [], modelUsed: 'local-mode' });
   if (/\bwhat time\b|\btime is it\b/.test(lower)) return done({ reply: `It is ${new Date().toLocaleTimeString('en-CA', { timeZone: 'America/Halifax' })} in Halifax.`, toolCalls: [], modelUsed: 'local-mode' });
   if (/\bwhere were we\b|\bwhat were we doing\b/.test(lower)) return done({ reply: contextSummary ? `Here is where we are. ${contextSummary}` : `We are starting fresh. Tell me your goal in normal words.`, toolCalls: [], modelUsed: 'local-mode' });
   if (/(which (ai )?provider|ai providers|provider status|what model|which model)/.test(lower)) {
@@ -220,19 +220,19 @@ async function chat(req, res) {
   }
   if (/(run (the )?demo|demo mode)/.test(lower)) { const demo = demoResult(); return done({ reply: demo.summary, demo, toolCalls: [], modelUsed: 'local-mode' }); }
   if (/(what can you do|your skills|list (your )?skills)/.test(lower)) return done({ reply: `Here is what I can do: ${hostedSkills.join(', ')}. Talk in normal words. Say run demo to watch a full task.`, skills: hostedSkills, toolCalls: [], modelUsed: 'local-mode' });
-  if (/(make a plan|plan to|run the plan)/.test(lower)) return done({ reply: `Planning with approval gates runs in local Atlas. This hosted copy cannot see your screen or control your computer. Run Atlas locally, then tell me your goal in normal words.`, mode: hostedMode(), localComputer: false, toolCalls: [], modelUsed: 'local-mode' });
-  if (/(system| cpu| ram|memory)/.test(lower)) return done({ reply: `System check. ${hostedNote} Your browser can still show core count, device memory estimate, battery if available, and online status in the header.`, mode: hostedMode(), localComputer: false, specs: null, toolCalls: [], modelUsed: 'local-mode' });
-  if (lower.includes('briefing')) return done({ reply: briefing(), mode: hostedMode(), specs: null, toolCalls: [], modelUsed: 'local-mode' });
-  if (lower.includes('focus') || lower.includes('work protocol')) {
+  if (/^(make a plan|create a plan|run the plan|start the plan)\b/.test(lower)) return done({ reply: `Planning with approval gates runs in local Atlas. This hosted copy cannot see your screen or control your computer. Run Atlas locally, then tell me your goal in normal words.`, mode: hostedMode(), localComputer: false, toolCalls: [], modelUsed: 'local-mode' });
+  if (/(system check|check my (system|computer|laptop)|cpu|ram|how much memory)/.test(lower)) return done({ reply: `System check. ${hostedNote} Your browser can still show core count, device memory estimate, battery if available, and online status in the header.`, mode: hostedMode(), localComputer: false, specs: null, toolCalls: [], modelUsed: 'local-mode' });
+  if (/\b(morning briefing|daily briefing|brief me|activate morning briefing)\b/.test(lower)) return done({ reply: briefing(), mode: hostedMode(), specs: null, toolCalls: [], modelUsed: 'local-mode' });
+  if (/\b(start|stop|activate)? ?(focus|work protocol|deep work)( timer| session)?\b/.test(lower) && lower.split(/\s+/).length <= 8) {
     const stop = lower.includes('stop');
     const minutes = Number(lower.match(/(\d{1,3})\s*(min|minute)/)?.[1] || 25);
     const focus = focusFrom(stop ? { action: 'stop' } : { durationMinutes: minutes });
     return done({ reply: stop ? `Okay, focus timer stopped.` : `Okay, focus time. I've set ${focus.durationMinutes} minutes for you.`, focus, toolCalls: [], modelUsed: 'local-mode' });
   }
-  if (/(computer control|control status|emergency stop|organize|preview.*downloads|data tools)/.test(lower)) return done({ reply: `For that part, Atlas needs to be running right on your computer. From this hosted copy I can't see your screen or move your mouse. Run Atlas locally on Windows, macOS, or full Linux, and I can help hands on, with your okay at each step.`, mode: hostedMode(), localComputer: false, toolCalls: [], modelUsed: 'local-mode' });
-  if (/(vision|camera|screen)/.test(lower)) return done({ reply: `I'm ready to look. Tap Computer Vision, allow your camera or screen, then tap Analyze and I'll tell you what I see.`, toolCalls: [], modelUsed: 'local-mode' });
+  if (/(computer control|control status|emergency stop|organize (my )?(downloads|files)|preview.*downloads|open data tools)/.test(lower)) return done({ reply: `For that part, Atlas needs to be running right on your computer. From this hosted copy I can't see your screen or move your mouse. Run Atlas locally on Windows, macOS, or full Linux, and I can help hands on, with your okay at each step.`, mode: hostedMode(), localComputer: false, toolCalls: [], modelUsed: 'local-mode' });
+  if (/(computer vision|analyze (the )?(screen|camera|image)|what do you see|look at (my )?screen|open (the )?camera)/.test(lower)) return done({ reply: `I'm ready to look. Tap Computer Vision, allow your camera or screen, then tap Analyze and I'll tell you what I see.`, toolCalls: [], modelUsed: 'local-mode' });
 
-  if (/(email|gmail|inbox|calendar|schedule|appointment)/.test(lower)) return done({ reply: `I can help with that once Google is connected. Open Settings, then Email and calendar, and tap Connect Google. I can read your Gmail and Calendar and create drafts for your review. I never send mail or change events without your approval.`, toolCalls: [], modelUsed: 'local-mode' });
+  if (/^(connect|check|read|open|show|draft|reply to).*(email|gmail|inbox|calendar)|^(email|calendar) (check|status)$/.test(lower)) return done({ reply: `I can help with that once Google is connected. Open Settings, then Email and calendar, and tap Connect Google. I can read your Gmail and Calendar and create drafts for your review. I never send mail or change events without your approval.`, toolCalls: [], modelUsed: 'local-mode' });
   let providerNote = '';
   let streamedReply = '';
   let streamedMeta = null;
@@ -274,7 +274,7 @@ async function chat(req, res) {
     providerNote = ` ${String(err?.message || err)} I recovered in local mode instead of stopping.`;
   }
   return done({
-    reply: `Got it. Here in the hosted copy I can run the demo, give you a briefing, time your focus, and look at a camera capture. For fuller answers, sign in with Atlas Cloud, or connect OpenAI, Claude, or OpenRouter. And for hands on help on your computer, run Atlas locally.${providerNote}`,
+    reply: `I heard you. I need you signed in before I can think that through properly here, because the free Atlas Cloud brain is for signed in users. Sign in and ask me again, and I will pick it up from there.${providerNote}`,
     toolCalls: [], modelUsed: 'local-mode', recovered: Boolean(providerNote),
     originalMessage: original,
   });
