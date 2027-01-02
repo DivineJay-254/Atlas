@@ -10,16 +10,19 @@ host environment settings.
 Without KV, hosted login counting, Google tokens, and beta records
 live in memory on one server instance and can vanish on restart.
 Atlas says so plainly in the interface and in `/api/health`
-(`betaStore` is `kv` or `none`).
+(`betaStore` is `cloudflare-kv`, `kv`, or `none`, and `downloads.configured` is true).
 
-1. Create a free Upstash Redis database, or any store with the same
-   REST command format.
-2. In Cloudflare Pages, project `atlas-divinejay`, Settings,
-   Variables and Secrets, Production, add:
-   - `ATLAS_KV_REST_URL`
-   - `ATLAS_KV_REST_TOKEN`
-3. Add the same two names on Vercel only if Vercel stays live. Both
-   hosts sharing one store keeps counts and connections consistent.
+1. In Cloudflare, create a KV namespace, for example `atlas-store`.
+2. In Pages project `atlas-divinejay`, Settings, Bindings, add a KV
+   namespace binding named exactly `ATLAS_KV` for Production and
+   Preview. Atlas code prefers this native binding. The old Upstash
+   REST names `ATLAS_KV_REST_URL` and `ATLAS_KV_REST_TOKEN` still work
+   as a fallback.
+3. Create a public R2 bucket for installers, upload the five files
+   plus `SHA256SUMS.txt` under `latest/`, add a public custom domain,
+   and set `ATLAS_DOWNLOAD_BASE_URL` in Pages to that `latest` address.
+   The GitHub repo is private, so public downloads cannot use GitHub
+   release links.
 4. Also confirm these names exist in Production, values never in
    the repo: `FIREBASE_WEB_API_KEY`, `ATLAS_ADMIN_EMAILS`,
    `ATLAS_ACCOUNT_HASH_SALT`, `ATLAS_CLOUD_TOKEN`,
