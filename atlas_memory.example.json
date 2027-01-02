@@ -1,7 +1,7 @@
 {
   "preferences": {
     "commanderTitle": "Sir",
-    "atlasModel": "gemini-4-hydrogen",
+    "atlasModel": "openai",
     "autoLearningEnabled": true,
     "watchThresholds": {
       "cpu": 85,

@@ -21,6 +21,16 @@ Atlas is for anybody who uses the internet and needs help: students, creators, s
 - **Daily essentials.** System check with live CPU, memory, disk, and battery. Morning briefing. Focus timer. Computer vision with camera or screen capture.
 - **Code help in any language**, market analysis help where you approve every trade, and a skills registry that lists exactly what Atlas can do.
 
+## Talk normally. Atlas keeps context and recovers.
+
+You do not need exact commands or a wall of buttons. Say it the way you would say it to a person: "can you tidy my downloads", "give me a briefing", "make a plan for my job applications", then "run it" or "approve". Atlas understands natural speech, keeps a small context summary across tasks, and remembers notes and open tasks, so follow ups make sense.
+
+The interface is conversation first. Three contextual suggestions sit under the message box. The full tool set is tucked under **More tools**. While Atlas works, one clear status pill says what it is doing, for example checking your computer, making a plan, trying again, or waiting for your approval.
+
+If a step fails, Atlas does not just stop. Transient provider and network failures retry once or twice with your context kept. Planner steps that fail are marked blocked and the plan continues to verify and report, so you still get a result and an honest limit. Approval gated steps are never retried silently. They wait for you.
+
+Providers are only **OpenAI, Atlas Cloud, OpenRouter, Claude, Ollama, and local mode**. OpenAI is the default server provider. Atlas Cloud is the recommended path for non technical users: sign in, no key to handle. Local mode works instantly with no key.
+
 ## Who Atlas is for
 
 - **Data workers and freelancers** who clean, label, validate, and enter data all day, and want those repetitive steps handled carefully.
@@ -142,18 +152,18 @@ Choose **Ollama** in Settings for answers that stay on your machine. Install Oll
 
 ### 4. Advanced: bring your own key
 
-Technical users can paste their own key in Settings for Google Gemini, OpenAI, Anthropic Claude, OpenRouter, or Groq. The key is stored only in that browser, on that device. It is sent only with your own chat, test, and voice requests. Atlas does not store or log it, and it is never committed or synced. Use **Test key** to check it, and **Remove key** to delete it from the browser. Server operators can instead set keys in the local `.env` file, see `.env.example`.
+Technical users can paste their own key in Settings for OpenAI, Claude, or OpenRouter. The key is stored only in that browser, on that device. It is sent only with your own chat, test, and voice requests. Atlas does not store or log it, and it is never committed or synced. Use **Test key** to check it, and **Remove key** to delete it from the browser. Server operators can instead set keys in the local `.env` file, see `.env.example`.
 
-Voice works in every path. With no key, Atlas speaks with browser speech. With Atlas Cloud, OpenAI, or Gemini, provider voice is used when available, with browser speech as the fallback. Use **Test voice** in Settings to hear it.
+Voice works in every path. With no key, Atlas speaks with browser speech. With Atlas Cloud or OpenAI, provider voice is used when available, with browser speech as the fallback. Use **Test voice** in Settings to hear it.
 
-Check the active provider any time by asking Atlas **which AI provider**, or with `GET /api/providers`, which reports configuration status only, never key values. Honest scope: every provider powers chat answers. Local skills, the planner with approval gates, data tools, tasks, memory, and demo work with any provider, and with none. Screen vision works through any configured vision capable provider: Gemini, OpenAI, Claude, OpenRouter, Groq, or local Ollama with a vision model such as llava. Set `ATLAS_VISION_MODEL` to choose a specific vision model. If a provider is missing its key, or a request fails, Atlas says why and falls back to local mode instead of going silent.
+Check the active provider any time by asking Atlas **which AI provider**, or with `GET /api/providers`, which reports configuration status only, never key values. Honest scope: every provider powers chat answers. Local skills, the planner with approval gates, data tools, tasks, memory, and demo work with any provider, and with none. Screen vision works through any configured vision capable provider: OpenAI, Claude, OpenRouter, or local Ollama with a vision model such as llava. Set `ATLAS_VISION_MODEL` to choose a specific vision model. If a provider is missing its key, or a request fails, Atlas says why and falls back to local mode instead of going silent.
 
 ### Deploying Atlas Cloud
 
 Atlas Cloud is this same server, deployed once by the publisher, so users just sign in:
 
 1. Deploy Atlas to your host, for example Vercel or a small server.
-2. In the server environment only, set the provider and key, for example `ATLAS_PROVIDER=gemini` and `GEMINI_API_KEY`, or OpenAI, Anthropic, OpenRouter, or Groq equivalents. Never put these in the app, the repo, or any `VITE_` variable. Anything shipped to the browser is public.
+2. In the server environment only, set the provider and key, for example `ATLAS_PROVIDER=openai` and `OPENAI_API_KEY`, or Claude or OpenRouter equivalents. Never put these in the app, the repo, or any `VITE_` variable. Anything shipped to the browser is public.
 3. Set `ATLAS_CLOUD_TOKEN` to a long random secret in the server environment. The cloud endpoints fail closed without it, so nobody can spend your bill through an open endpoint.
 4. Put the deployment behind an auth gateway that verifies the user sign in, for example Firebase ID tokens, then forwards requests with the cloud token. The app sends the signed in user token to your gateway. Rate limits are built in. Also set a hard billing cap in the provider console.
 5. Publish the app with `VITE_ATLAS_CLOUD_URL` set to your Atlas Cloud address. That address is public information, not a key. Users open Atlas, choose Atlas Cloud, sign in, and talk.

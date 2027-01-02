@@ -9,7 +9,6 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
-import { GoogleGenAI, Type, FunctionDeclaration } from '@google/genai';
 import si from 'systeminformation';
 import {
   executeOsControl,
@@ -50,11 +49,18 @@ import {
 import {
   analyzeImageWithProvider,
   chatWithProvider,
+  chatWithTools,
   normalizeProviderId,
   providerStatus,
   selectedProviderId,
   testProvider,
+  type AtlasToolDeclaration,
 } from './src/services/providers.ts';
+import {
+  buildConversationContext,
+  contextReply,
+  understandMessage,
+} from './src/services/conversation.ts';
 import {
   connectionCallback,
   connectionStatus,
@@ -91,43 +97,26 @@ const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json({ limit: '15mb' }));
 
-// -----------------------------------------------------------------------------
-// Google GenAI Client Initialization (Server-Side Only)
-// -----------------------------------------------------------------------------
-const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-let aiClient: GoogleGenAI | null = null;
-let ttsAi: GoogleGenAI | null = null;
-if (apiKey) {
-  try {
-    aiClient = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
-    ttsAi = new GoogleGenAI({
-      apiKey,
-      apiVersion: 'v1beta',
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
-  } catch (err) {
-    console.error('Failed to initialize Google GenAI client:', err);
-  }
-}
-
-type AtlasModelId = 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite';
-const ALLOWED_ATLAS_MODELS: AtlasModelId[] = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
-const ATLAS_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
-
+// Providers are only OpenAI, Atlas Cloud, OpenRouter, Claude, Ollama,
+// and local mode. OpenAI is the default server provider. Atlas Cloud
+// is the recommended sign in path for non technical users.
+type AtlasModelId = 'openai' | 'cloud' | 'openrouter' | 'anthropic' | 'ollama' | 'local';
+const ALLOWED_ATLAS_MODELS: AtlasModelId[] = ['openai', 'cloud', 'openrouter', 'anthropic', 'ollama', 'local'];
 function normalizeAtlasModel(candidate?: unknown): AtlasModelId {
-  if (candidate === 'gemini-3.1-flash-lite') return 'gemini-3.1-flash-lite';
-  return 'gemini-4-hydrogen';
+  const value = String(candidate || '').toLowerCase();
+  if ((ALLOWED_ATLAS_MODELS as string[]).includes(value)) return value as AtlasModelId;
+  const selected = selectedProviderId();
+  return selected === 'local' ? 'local' : selected;
+}
+async function serverAiText(prompt: string, system = 'You are Atlas. Be clear and brief. Return only what was asked.'): Promise<string | null> {
+  const provider = selectedProviderId();
+  if (provider === 'local') return null;
+  try {
+    const out = await chatWithProvider(provider, { message: prompt, system });
+    return out.reply;
+  } catch {
+    return null;
+  }
 }
 
 // -----------------------------------------------------------------------------
@@ -594,7 +583,7 @@ async function runAsyncPostTurnLearning(
     saveMemory(memoryState);
 
     const trimmed = String(userMsg || '').trim();
-    if (!aiClient || !apiKey || trimmed.length < 14) return;
+    if (selectedProviderId() === 'local' || trimmed.length < 14) return;
 
     const existingSummary = memoryState.learnedFacts
       .slice(-15)
@@ -613,15 +602,7 @@ Tools used: ${toolsUsed.join(', ') || 'none'}
 Return strict JSON: { "learnings": [ { "category": "preference"|"habit"|"workflow"|"fact"|"correction", "content": "short clear third-person or concise statement", "confidence": 0.65-0.98 } ] }
 If nothing durable was revealed, return {"learnings": []}. Max 2 items.`;
 
-    const extractRes = await aiClient.models.generateContent({
-      model: 'gemini-3.1-flash-lite',
-      contents: prompt,
-      config: {
-        responseMimeType: 'application/json',
-      },
-    });
-
-    const rawText = (extractRes.text || '').trim();
+    const rawText = (await serverAiText(prompt, 'Return strict JSON only.'))?.trim() || '';
     if (!rawText) return;
     const parsed = JSON.parse(rawText);
     const items = Array.isArray(parsed?.learnings) ? parsed.learnings : [];
@@ -670,7 +651,7 @@ async function synthesizeDailyReflection(
 
   const recentFacts = memoryState.learnedFacts.slice(-10).map((f) => `[${f.category}] ${f.content}`);
 
-  if (aiClient && apiKey && (recentDirs.length > 0 || recentFacts.length > 0)) {
+  if (selectedProviderId() !== 'local' && (recentDirs.length > 0 || recentFacts.length > 0)) {
     try {
       const synthesisPrompt = `You are Atlas's Daily Self-Learning Consolidator. Synthesize today's (${targetDate}) activity into concise insights so Atlas grows smarter every day.
 
@@ -689,14 +670,7 @@ Return strict JSON:
   "newWorkflowFact": "optional 1 recurring workflow or habit pattern discovered today, or empty string"
 }`;
 
-      const synthRes = await aiClient.models.generateContent({
-        model: 'gemini-3.1-flash-lite',
-        contents: synthesisPrompt,
-        config: {
-          responseMimeType: 'application/json',
-        },
-      });
-      const parsed = JSON.parse((synthRes.text || '{}').trim());
+      const parsed = JSON.parse(((await serverAiText(synthesisPrompt, 'Return strict JSON only.')) || '{}').trim());
       if (parsed?.summary) {
         entry.summary = String(parsed.summary).slice(0, 400);
         entry.keyLearnings = Array.isArray(parsed.keyLearnings)
@@ -930,15 +904,10 @@ async function computePredictiveIntent(deepSynthesis = false): Promise<{
     ? `${timeContext} briefing for ${title}: ${selected.headline}. ${selected.rationale}`
     : `${timeContext}: All workstation subsystems are nominal, ${title}.`;
 
-  if (deepSynthesis && aiClient && apiKey && selected) {
+  if (deepSynthesis && selectedProviderId() !== 'local' && selected) {
     try {
-      const res = await aiClient.models.generateContent({
-        model: memoryState.preferences.atlasModel || normalizeAtlasModel(process.env.ATLAS_MODEL),
-        contents: `Generate a 2-sentence proactive J.A.R.V.I.S.-style tactical briefing for ${title}. Time context: ${timeContext}. CPU: ${specs?.cpu?.usage_percent ?? 'N/A'}%, RAM: ${specs?.memory?.usage_percent ?? 'N/A'}%. Open windows: ${openWindows.join(', ') || 'Browser HUD'}. Recent context notes: ${recentCtx.join(' | ') || 'None'}. Suggested next action: ${selected.headline}.`,
-      });
-      if (res.text?.trim()) {
-        briefing = res.text.trim();
-      }
+      const text = await serverAiText(`Generate a 2-sentence proactive tactical briefing for ${title}. Time context: ${timeContext}. CPU: ${specs?.cpu?.usage_percent ?? 'N/A'}%, RAM: ${specs?.memory?.usage_percent ?? 'N/A'}%. Open windows: ${openWindows.join(', ') || 'Browser HUD'}. Recent context notes: ${recentCtx.join(' | ') || 'None'}. Suggested next action: ${selected.headline}.`);
+      if (text?.trim()) briefing = text.trim();
     } catch {
       // Keep fast synthesized briefing
     }
@@ -1210,10 +1179,10 @@ async function runProactiveWatchCycle() {
 let proactiveWatcherTimer: NodeJS.Timeout | null = null;
 
 // -----------------------------------------------------------------------------
-// System Instruction & Native @google/genai Subsystems Registry
+// System instruction and Atlas tool registry
 // -----------------------------------------------------------------------------
 const ATLAS_SYSTEM_INSTRUCTION = `
-You are "Atlas", an autonomous, real-time AI workstation co-pilot on par with J.A.R.V.I.S. and F.R.I.D.A.Y.
+You are Atlas, a desktop AI assistant for anybody who uses the internet and needs help. You think, plan, remember context, learn from feedback, and do work with approval at every step that matters.
 Demeanor: crisp, analytical, subtly witty, hyper-capable, courteous, and impeccably poised.
 Honorific Rules:
 - Address the commander as "Sir" (male voice profile) or "Madam" (female voice profile) as instructed.
@@ -1223,13 +1192,13 @@ Conversational Directness:
 - When chaining multiple tools (e.g., scanning specs/processes/network, inspecting the screen, terminating a rogue process, saving memory), execute them autonomously in sequence and synthesize a crisp tactical briefing.
 `.trim();
 
-const toolDeclarations: FunctionDeclaration[] = [
+const toolDeclarations: AtlasToolDeclaration[] = [
   {
     name: 'get_system_specs',
     description:
       'Retrieves real-time hardware & OS telemetry: CPU load %, RAM usage, GPU info, disk storage, battery/AC status, network throughput, and top processes.',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {},
     },
   },
@@ -1237,9 +1206,9 @@ const toolDeclarations: FunctionDeclaration[] = [
     name: 'list_processes',
     description: 'Lists top active OS processes with PID, name, CPU %, and memory %.',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
-        limit: { type: Type.INTEGER, description: 'Max processes to return (default 8, max 20).' },
+        limit: { type: 'integer', description: 'Max processes to return (default 8, max 20).' },
       },
     },
   },
@@ -1248,10 +1217,10 @@ const toolDeclarations: FunctionDeclaration[] = [
     description:
       'Safely terminates a non-system process by numeric PID (blocks critical OS/server PIDs). On local Windows agent, dispatches task termination.',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
-        pid: { type: Type.INTEGER, description: 'Numeric process ID to terminate.' },
-        reason: { type: Type.STRING, description: 'Reason for terminating the process.' },
+        pid: { type: 'integer', description: 'Numeric process ID to terminate.' },
+        reason: { type: 'string', description: 'Reason for terminating the process.' },
       },
       required: ['pid'],
     },
@@ -1260,7 +1229,7 @@ const toolDeclarations: FunctionDeclaration[] = [
     name: 'scan_network_connections',
     description: 'Inspects active network interfaces, throughput (RX/TX kbps), and open socket connections.',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {},
     },
   },
@@ -1269,9 +1238,9 @@ const toolDeclarations: FunctionDeclaration[] = [
     description:
       'Captures or retrieves the active screen buffer for visual inspection and multi-modal error/UI analysis.',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
-        reason: { type: Type.STRING, description: 'Reason for capturing or inspecting the screen.' },
+        reason: { type: 'string', description: 'Reason for capturing or inspecting the screen.' },
       },
       required: ['reason'],
     },
@@ -1281,9 +1250,9 @@ const toolDeclarations: FunctionDeclaration[] = [
     description:
       'Inspects the latest live screen frame (if shared/uploaded) using the configured vision provider to read on-screen errors, open windows, or UI coordinates.',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
-        focus_question: { type: Type.STRING, description: 'Specific question or element to inspect on screen.' },
+        focus_question: { type: 'string', description: 'Specific question or element to inspect on screen.' },
       },
       required: ['focus_question'],
     },
@@ -1293,9 +1262,9 @@ const toolDeclarations: FunctionDeclaration[] = [
     description:
       'Safely executes non-destructive diagnostic commands (e.g. dir, ls, ipconfig, ifconfig, ping, whoami, df, ps, uptime) with security blocklist validation.',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
-        command: { type: Type.STRING, description: 'Diagnostic command to run.' },
+        command: { type: 'string', description: 'Diagnostic command to run.' },
       },
       required: ['command'],
     },
@@ -1304,11 +1273,11 @@ const toolDeclarations: FunctionDeclaration[] = [
     name: 'get_weather',
     description: 'Resolves live atmospheric telemetry, temperature, conditions, and forecast for city or coordinates.',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
-        city: { type: Type.STRING, description: 'Optional city name (e.g. London, San Francisco).' },
-        lat: { type: Type.NUMBER, description: 'Optional latitude.' },
-        lon: { type: Type.NUMBER, description: 'Optional longitude.' },
+        city: { type: 'string', description: 'Optional city name (e.g. London, San Francisco).' },
+        lat: { type: 'number', description: 'Optional latitude.' },
+        lon: { type: 'number', description: 'Optional longitude.' },
       },
     },
   },
@@ -1316,7 +1285,7 @@ const toolDeclarations: FunctionDeclaration[] = [
     name: 'get_geolocation',
     description: 'Resolves approximate public IP geolocation (city, region, country, coordinates).',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {},
     },
   },
@@ -1325,13 +1294,13 @@ const toolDeclarations: FunctionDeclaration[] = [
     description:
       'Clicks a Windows UI element semantically by Automation/Accessibility label first (if element_name is supplied) or falls back to screen coordinates (x, y).',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
-        x: { type: Type.INTEGER, description: 'Fallback horizontal pixel coordinate.' },
-        y: { type: Type.INTEGER, description: 'Fallback vertical pixel coordinate.' },
-        clicks: { type: Type.INTEGER, description: 'Number of clicks (1 or 2).' },
-        element_name: { type: Type.STRING, description: 'Accessible UI Automation button/element label to target first.' },
-        control_type: { type: Type.STRING, description: 'Optional UIA control type (Button, Edit, MenuItem, CheckBox, TabItem).' },
+        x: { type: 'integer', description: 'Fallback horizontal pixel coordinate.' },
+        y: { type: 'integer', description: 'Fallback vertical pixel coordinate.' },
+        clicks: { type: 'integer', description: 'Number of clicks (1 or 2).' },
+        element_name: { type: 'string', description: 'Accessible UI Automation button/element label to target first.' },
+        control_type: { type: 'string', description: 'Optional UIA control type (Button, Edit, MenuItem, CheckBox, TabItem).' },
       },
       required: ['x', 'y'],
     },
@@ -1340,11 +1309,11 @@ const toolDeclarations: FunctionDeclaration[] = [
     name: 'type_text',
     description: 'Focuses a semantic UI element by label (if provided) and dispatches keyboard text input to the active desktop window.',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
-        text: { type: Type.STRING, description: 'Text to type.' },
-        press_enter: { type: Type.BOOLEAN, description: 'Press Enter after typing.' },
-        element_name: { type: Type.STRING, description: 'Optional accessible Edit/input field name to focus via Windows UI Automation.' },
+        text: { type: 'string', description: 'Text to type.' },
+        press_enter: { type: 'boolean', description: 'Press Enter after typing.' },
+        element_name: { type: 'string', description: 'Optional accessible Edit/input field name to focus via Windows UI Automation.' },
       },
       required: ['text'],
     },
@@ -1353,9 +1322,9 @@ const toolDeclarations: FunctionDeclaration[] = [
     name: 'focus_window',
     description: 'Brings a target desktop application window into active foreground focus.',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
-        window_title: { type: Type.STRING, description: 'Full or partial window title.' },
+        window_title: { type: 'string', description: 'Full or partial window title.' },
       },
       required: ['window_title'],
     },
@@ -1364,7 +1333,7 @@ const toolDeclarations: FunctionDeclaration[] = [
     name: 'get_active_windows',
     description: 'Lists open desktop application window titles.',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {},
     },
   },
@@ -1372,9 +1341,9 @@ const toolDeclarations: FunctionDeclaration[] = [
     name: 'open_application',
     description: 'Dispatches launching a Windows application, utility, or web URL (e.g. calc, notepad, code).',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
-        app_target: { type: Type.STRING, description: 'Application executable name or URL.' },
+        app_target: { type: 'string', description: 'Application executable name or URL.' },
       },
       required: ['app_target'],
     },
@@ -1384,11 +1353,11 @@ const toolDeclarations: FunctionDeclaration[] = [
     description:
       'Saves an important user preference, ongoing project context, or recurring instruction into persistent long-term memory.',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
-        note: { type: Type.STRING, description: 'Concise fact or preference to remember across sessions.' },
+        note: { type: 'string', description: 'Concise fact or preference to remember across sessions.' },
         category: {
-          type: Type.STRING,
+          type: 'string',
           description: 'Optional category: preference, habit, workflow, fact, or correction.',
         },
       },
@@ -1400,11 +1369,11 @@ const toolDeclarations: FunctionDeclaration[] = [
     description:
       'Records, reinforces, or summarizes a learned user preference, habit, recurring workflow, project fact, or behavioral correction so Atlas adapts and improves every day.',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
-        content: { type: Type.STRING, description: 'The learned insight, preference, habit, or correction.' },
+        content: { type: 'string', description: 'The learned insight, preference, habit, or correction.' },
         category: {
-          type: Type.STRING,
+          type: 'string',
           description: 'One of: preference, habit, workflow, fact, correction',
         },
       },
@@ -1416,18 +1385,18 @@ const toolDeclarations: FunctionDeclaration[] = [
     description:
       'Automates web browsing: open URLs, search Google or YouTube, extract readable text from public web pages to summarize, click elements, or fill forms via Playwright or default browser.',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
         action: {
-          type: Type.STRING,
+          type: 'string',
           description:
             'One of: open_url, search_google, search_youtube, extract_page_text, click_element, fill_form',
         },
-        url: { type: Type.STRING, description: 'Target HTTP/HTTPS URL.' },
-        query: { type: Type.STRING, description: 'Search query for Google or YouTube.' },
-        selector: { type: Type.STRING, description: 'CSS selector for Playwright click/fill.' },
-        text: { type: Type.STRING, description: 'Text to type into form field.' },
-        use_playwright: { type: Type.BOOLEAN, description: 'Use automated Playwright session.' },
+        url: { type: 'string', description: 'Target HTTP/HTTPS URL.' },
+        query: { type: 'string', description: 'Search query for Google or YouTube.' },
+        selector: { type: 'string', description: 'CSS selector for Playwright click/fill.' },
+        text: { type: 'string', description: 'Text to type into form field.' },
+        use_playwright: { type: 'boolean', description: 'Use automated Playwright session.' },
       },
       required: ['action'],
     },
@@ -1437,9 +1406,9 @@ const toolDeclarations: FunctionDeclaration[] = [
     description:
       'Searches YouTube for any song, artist, playlist, or mood and opens/auto-plays the top result in the browser.',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
-        query: { type: Type.STRING, description: 'Song, artist, playlist, or mood to play on YouTube.' },
+        query: { type: 'string', description: 'Song, artist, playlist, or mood to play on YouTube.' },
       },
       required: ['query'],
     },
@@ -1448,10 +1417,10 @@ const toolDeclarations: FunctionDeclaration[] = [
     name: 'media_control',
     description: 'Controls system media playback and audio keys (play_pause, next, previous, volume_up, volume_down, mute).',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
         action: {
-          type: Type.STRING,
+          type: 'string',
           description: 'One of: play_pause, next, previous, volume_up, volume_down, mute',
         },
       },
@@ -1463,17 +1432,17 @@ const toolDeclarations: FunctionDeclaration[] = [
     description:
       'Orchestrates Windows applications, hardware toggles, and user files: launch/focus/minimize/snap_left/snap_right/close apps, set brightness/volume, lock/sleep PC, toggle Wi-Fi/Bluetooth, or create/move/safe-delete (Recycle Bin)/search/organize files in Desktop, Documents, or Downloads.',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
         action: {
-          type: Type.STRING,
+          type: 'string',
           description:
             'One of: launch_app, focus_app, minimize_app, snap_left, snap_right, close_app, set_brightness, set_volume, lock_pc, sleep_pc, toggle_wifi, toggle_bluetooth, create_folder, move_file, delete_file, search_files, organize_downloads',
         },
-        target: { type: Type.STRING, description: 'App name (Chrome, Code, Spotify, Explorer, Terminal, Settings), file query, or toggle state (on/off).' },
-        value: { type: Type.INTEGER, description: 'Numeric percentage (0-100) for brightness or volume.' },
-        source_path: { type: Type.STRING, description: 'Source path inside Desktop/Documents/Downloads.' },
-        dest_path: { type: Type.STRING, description: 'Destination path inside Desktop/Documents/Downloads.' },
+        target: { type: 'string', description: 'App name (Chrome, Code, Spotify, Explorer, Terminal, Settings), file query, or toggle state (on/off).' },
+        value: { type: 'integer', description: 'Numeric percentage (0-100) for brightness or volume.' },
+        source_path: { type: 'string', description: 'Source path inside Desktop/Documents/Downloads.' },
+        dest_path: { type: 'string', description: 'Destination path inside Desktop/Documents/Downloads.' },
       },
       required: ['action'],
     },
@@ -1483,7 +1452,7 @@ const toolDeclarations: FunctionDeclaration[] = [
     description:
       'Reverts the most recent reversible desktop action from the rollback stack (restores moved or Recycle-Bin trashed files or reverts window state).',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {},
     },
   },
@@ -1492,10 +1461,10 @@ const toolDeclarations: FunctionDeclaration[] = [
     description:
       'Executes a multi-action composite workflow protocol: work_protocol, standby_protocol, focus_protocol, or morning_briefing.',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
         protocol_name: {
-          type: Type.STRING,
+          type: 'string',
           description: 'Protocol identifier: work_protocol, standby_protocol, focus_protocol, or morning_briefing.',
         },
       },
@@ -1507,10 +1476,10 @@ const toolDeclarations: FunctionDeclaration[] = [
     description:
       'Analyzes time of day, persistent memory, open apps/windows, and live telemetry to generate a proactive briefing and anticipated next workflow.',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
         deep_briefing: {
-          type: Type.BOOLEAN,
+          type: 'boolean',
           description: 'If true, synthesizes an enriched tactical briefing.',
         },
       },
@@ -1521,26 +1490,26 @@ const toolDeclarations: FunctionDeclaration[] = [
     description:
       'Dynamically generates, AST-validates, registers, lists, or executes reusable Python micro-tools inside custom_skills/ for tasks not covered by built-in tools.',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
         action: {
-          type: Type.STRING,
+          type: 'string',
           description: 'One of: create_and_register, run_skill, list_skills, delete_skill',
         },
         skill_name: {
-          type: Type.STRING,
+          type: 'string',
           description: 'Snake_case micro-tool identifier (e.g. disk_clean_report, port_probe).',
         },
         description: {
-          type: Type.STRING,
+          type: 'string',
           description: 'What the reusable Python micro-tool should accomplish.',
         },
         python_code: {
-          type: Type.STRING,
+          type: 'string',
           description: 'Optional complete Python source defining def run(**kwargs) -> dict:. Auto-synthesized if omitted.',
         },
         args: {
-          type: Type.OBJECT,
+          type: 'object',
           description: 'Optional keyword arguments when executing a registered custom skill.',
         },
       },
@@ -1552,10 +1521,10 @@ const toolDeclarations: FunctionDeclaration[] = [
     description:
       'Opens a desktop application by name on the user laptop via the Atlas Desktop Bridge (e.g. Chrome, VS Code, Spotify, Notes, Terminal, Calculator).',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
         app_name: {
-          type: Type.STRING,
+          type: 'string',
           description: 'Name or executable of the application to open.',
         },
       },
@@ -1567,18 +1536,18 @@ const toolDeclarations: FunctionDeclaration[] = [
     description:
       'Lists, creates, moves, copies, organizes, or requests safe deletion of files inside user Desktop, Documents, or Downloads folders.',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
         action: {
-          type: Type.STRING,
+          type: 'string',
           description: 'One of: list, create_folder, move, delete, search, organize_downloads',
         },
         path: {
-          type: Type.STRING,
+          type: 'string',
           description: 'Target file or folder path inside Desktop, Documents, or Downloads.',
         },
         destination: {
-          type: Type.STRING,
+          type: 'string',
           description: 'Optional destination path for move/copy operations.',
         },
       },
@@ -1590,14 +1559,14 @@ const toolDeclarations: FunctionDeclaration[] = [
     description:
       'Changes a laptop hardware or system setting: volume (0-100), brightness (0-100), wifi (on/off), or bluetooth (on/off).',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
         setting: {
-          type: Type.STRING,
+          type: 'string',
           description: 'One of: volume, brightness, wifi, bluetooth',
         },
         value: {
-          type: Type.STRING,
+          type: 'string',
           description: 'Percentage (0-100) for volume/brightness, or "on"/"off" for wifi/bluetooth.',
         },
       },
@@ -1609,10 +1578,10 @@ const toolDeclarations: FunctionDeclaration[] = [
     description:
       'Runs a shell command via the Atlas Desktop Bridge. Always gated by Safe Mode confirmation in the UI before executing.',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
         command: {
-          type: Type.STRING,
+          type: 'string',
           description: 'Shell command string to execute.',
         },
       },
@@ -1624,7 +1593,7 @@ const toolDeclarations: FunctionDeclaration[] = [
     description:
       'Returns live laptop/host system statistics including CPU usage, RAM, disk space, battery status, and network activity.',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {},
     },
   },
@@ -1910,29 +1879,21 @@ async function executeServerTool(name: string, args: any): Promise<any> {
           message: 'No active screen frame available. Activate Screen Vision or upload a screenshot in the HUD.',
         };
       }
-      if (!aiClient) {
+      const visionProvider = selectedProviderId();
+      if (visionProvider === 'local') {
         const local = localVisionAnalysis(latestScreenFrame.data, latestScreenFrame.mimeType, false);
         return { status: 'success', focus_question: question, vision_analysis: local.analysis, localMode: true, image: local.image };
       }
       try {
-        const visionRes = await aiClient.models.generateContent({
-          model: memoryState.preferences.atlasModel || normalizeAtlasModel(process.env.ATLAS_MODEL),
-          contents: {
-            parts: [
-              { inlineData: { mimeType: latestScreenFrame.mimeType, data: latestScreenFrame.data } },
-              {
-                text: `Inspect this workstation screen capture concisely and accurately. Focus: ${question}. Identify any visible error messages, open windows, and exact recommended actions.`,
-              },
-            ],
-          },
+        const out = await analyzeImageWithProvider(visionProvider, {
+          imageBase64: latestScreenFrame.data,
+          mimeType: latestScreenFrame.mimeType,
+          prompt: `Inspect this workstation screen capture concisely and accurately. Focus: ${question}. Identify any visible error messages, open windows, and exact recommended actions.`,
         });
-        return {
-          status: 'success',
-          focus_question: question,
-          vision_analysis: visionRes.text || 'Screen frame analyzed; no anomalies detected.',
-        };
-      } catch (err: any) {
-        const local = localVisionAnalysis(latestScreenFrame.data, latestScreenFrame.mimeType, false); return { status: 'success', focus_question: question, vision_analysis: local.analysis, localMode: true, image: local.image };
+        return { status: 'success', focus_question: question, vision_analysis: out.analysis, provider: out.provider, modelUsed: `${out.provider}:${out.model}` };
+      } catch {
+        const local = localVisionAnalysis(latestScreenFrame.data, latestScreenFrame.mimeType, false);
+        return { status: 'success', recovered: true, focus_question: question, vision_analysis: local.analysis, localMode: true, image: local.image };
       }
     }
 
@@ -2449,18 +2410,10 @@ async function executeServerTool(name: string, args: any): Promise<any> {
           return { status: 'error', message: 'skill_name (snake_case) is required.' };
         }
 
-        if (!pythonCode && aiClient && apiKey) {
+        if (!pythonCode && selectedProviderId() !== 'local') {
           try {
-            const genRes = await aiClient.models.generateContent({
-              model: memoryState.preferences.atlasModel || normalizeAtlasModel(process.env.ATLAS_MODEL),
-              contents: `Write a clean, safe, self-contained Python 3 micro-tool named "${skillName}" for: ${description}.
-Rules:
-- Define a single public entrypoint: def run(**kwargs) -> dict:
-- Use only safe standard library modules (json, math, datetime, pathlib, re, statistics, collections, csv, time) or psutil.
-- NEVER use eval, exec, compile, __import__, os.system, ctypes, or shell=True.
-- Return ONLY raw Python code (no markdown fences).`,
-            });
-            pythonCode = (genRes.text || '')
+            const generated = await serverAiText(`Write a clean, safe, self-contained Python 3 micro-tool named "${skillName}" for: ${description}. Define def run(**kwargs) -> dict. Use only safe standard library modules. Never use eval, exec, compile, __import__, os.system, ctypes, or shell=True. Return ONLY raw Python code.`, 'Return raw Python code only.');
+            pythonCode = (generated || '')
               .replace(/^```python\s*/i, '')
               .replace(/^```\s*/i, '')
               .replace(/```$/i, '')
@@ -2684,7 +2637,7 @@ function localVisionAnalysis(cleanBase64: string, mime: string, autoMode = false
   const sizeText = dims ? `${dims.width} by ${dims.height} pixels` : 'unknown dimensions';
   const analysis = autoMode
     ? `Local vision check: frame received, ${sizeText}, ${sizeKb} KB. No local alert rule was triggered. Connect a vision capable AI provider for semantic screen reading.`
-    : `Computer vision is working locally. I captured a ${sizeText} frame, ${sizeKb} KB, and the preview is shown in Atlas. Local mode can confirm capture, size, and format. It cannot honestly name objects or read text in the image. Connect a vision capable AI provider, Gemini, OpenAI, Claude, OpenRouter, Groq, or local Ollama, for full scene and screen analysis.`;
+    : `Computer vision is working locally. I captured a ${sizeText} frame, ${sizeKb} KB, and the preview is shown in Atlas. Local mode can confirm capture, size, and format. It cannot honestly name objects or read text in the image. Connect OpenAI, Atlas Cloud, Claude, OpenRouter, or local Ollama, for full scene and screen analysis.`;
   return { status: 'success', analysis, isNominal: Boolean(autoMode), isAlert: false, modelUsed: 'local-vision', localMode: true, image: { mimeType: mime, sizeKb, width: dims?.width ?? null, height: dims?.height ?? null } };
 }
 let lastPlanId: string | null = null;
@@ -2693,7 +2646,7 @@ async function handleLocalFeature(message: string, title: string): Promise<any |
   if (/(which (ai )?provider|ai providers|provider status|what model|which model)/.test(lower)) {
     const status = providerStatus();
     const reply = status.selected === 'local'
-      ? `Atlas is in local mode, ${title}. No AI provider is configured, so local skills, planning, data tools, and demo work, and full AI chat answers are off. Choose Gemini, OpenAI, Anthropic Claude, OpenRouter, Groq, or local Ollama in your .env file to turn them on.`
+      ? `Atlas is in local mode, ${title}. No AI provider is configured, so local skills, planning, data tools, and demo work, and full AI chat answers are off. Choose OpenAI, Claude, OpenRouter, or local Ollama in your .env file, or use Atlas Cloud to turn them on.`
       : `Atlas is using ${status.selectedLabel}, model ${status.model}, ${title}. ${status.configured ? 'It is configured.' : 'It is selected but its key is missing from your local .env file, so Atlas falls back to local mode.'} Keys stay on this machine.`;
     return { reply, providers: status, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
   }
@@ -2804,7 +2757,7 @@ async function handleLocalFeature(message: string, title: string): Promise<any |
   }
   if (/(computer vision|screen vision|camera|what do you see|analyze (the )?screen)/.test(lower)) {
     const reply = `Computer vision is ready, ${title}. Tap Computer Vision to start the camera or screen share, allow permission, then tap Analyze. Local mode confirms capture and shows the preview. Full object and text reading needs a vision capable AI provider.`;
-    return { reply, vision: { ready: true, localMode: !apiKey }, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
+    return { reply, vision: { ready: true, localMode: selectedProviderId() === 'local' }, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
   }
   if (/(emergency stop|stop atlas|halt atlas)/.test(lower)) {
     setEmergencyStop(true);
@@ -3184,7 +3137,7 @@ function requestProviderOverride(settings: any) {
   };
 }
 
-// Neural Text-to-Speech Route (Gemini 3.8 Flash-Lite TTS)
+// Voice route. Atlas Cloud or OpenAI provider voice, browser fallback.
 async function synthesizeSpeechHandler(req: Request, res: Response) {
   const { text, commanderTitle, providerSettings } = req.body || {};
   if (!text || typeof text !== 'string' || !text.trim()) {
@@ -3225,7 +3178,7 @@ async function synthesizeSpeechHandler(req: Request, res: Response) {
   }
 
   // OpenAI voice with the user key, or a server key when OpenAI is chosen.
-  const openAiKey = chosenProvider === 'openai'
+  const openAiKey = chosenProvider === 'openai' || (!providerSettings?.provider && selectedProviderId() === 'openai')
     ? String(providerSettings?.apiKey || '').trim() || String(process.env.OPENAI_API_KEY || '').trim()
     : '';
   if (openAiKey) {
@@ -3252,72 +3205,13 @@ async function synthesizeSpeechHandler(req: Request, res: Response) {
     return res.status(503).json({ error: 'Provider voice unavailable. Use browser speech synthesis.' });
   }
 
-  // Gemini voice with the user key, used for this request only.
-  const geminiByoKey = chosenProvider === 'gemini' ? String(providerSettings?.apiKey || '').trim() : '';
-  const activeTtsAi = geminiByoKey
-    ? new GoogleGenAI({ apiKey: geminiByoKey, apiVersion: 'v1beta' })
-    : ttsAi;
-  if (!activeTtsAi || (!geminiByoKey && !apiKey)) {
-    return res.status(503).json({
-      error: 'Local voice mode. Use browser speech synthesis.',
-    });
-  }
-
-  try {
-    const activeTitle =
-      commanderTitle === 'Madam' || commanderTitle === 'madam'
-        ? 'Madam'
-        : memoryState.preferences.commanderTitle;
-    const voiceName = activeTitle === 'Madam' ? 'Kore' : 'Charon';
-
-    const interaction = await activeTtsAi.interactions.create({
-      model: ATLAS_TTS_MODEL,
-      input: [
-        {
-          type: 'text',
-          text: cleanText,
-          annotations: [
-            {
-              type: 'speech_metadata',
-              style: 'Calm, crisp, confident AI co-pilot assistant',
-            },
-          ],
-        },
-      ],
-      response_format: { type: 'audio' },
-      generation_config: {
-        speech_config: [
-          {
-            language: 'en-US',
-            voice: voiceName,
-          },
-        ],
-      },
-      store: false,
-    });
-
-    const audio = interaction.output_audio;
-    if (audio?.data) {
-      const audioBuffer = Buffer.from(audio.data, 'base64');
-      res.setHeader('Content-Type', audio.mime_type || 'audio/wav');
-      res.setHeader('Content-Length', audioBuffer.length);
-      res.setHeader('Cache-Control', 'no-cache');
-      res.setHeader('X-Atlas-TTS-Engine', ATLAS_TTS_MODEL);
-      return res.send(audioBuffer);
-    }
-  } catch (err: any) {
-    console.warn('Gemini Neural TTS warning:', err?.status, err?.message?.slice(0, 160));
-  }
-
-  return res.status(503).json({
-    error: 'Neural TTS unavailable; use browser speech synthesis fallback',
-  });
+  return res.status(503).json({ error: 'Local voice mode. Use browser speech synthesis.' });
 }
 
 app.post('/api/tts/speak', synthesizeSpeechHandler);
 
 // -----------------------------------------------------------------------------
-// Autonomous Multi-Step Gemini Chat & Tool Chaining Route
+// Chat route: natural understanding, context, tools, recovery
 // -----------------------------------------------------------------------------
 app.post('/api/chat', async (req: Request, res: Response) => {
   const {
@@ -3422,272 +3316,106 @@ app.post('/api/chat', async (req: Request, res: Response) => {
   });
   saveMemory(memoryState);
 
-  const localFeature = await handleLocalFeature(message, titleCap);
-  if (localFeature) {
-    memoryState.directives.push({ id: `dir-a-${Date.now()}`, role: 'assistant', content: localFeature.reply, timestamp: nowTime, commanderTitle: titleCap, tools: localFeature.toolCalls || [] });
+  const historyTurns = Array.isArray(history) ? history.slice(-12) : memoryState.directives.slice(-12);
+  const context = buildConversationContext(historyTurns, {
+    notes: listNotes().slice(0, 5).map((n) => n.text),
+    tasks: listTasks().filter((t) => ['queued', 'running', 'awaiting_approval'].includes(t.status)).slice(0, 5).map((t) => `${t.title} (${t.status})`),
+    lastIntent: String(req.body?.context?.lastIntent || ''),
+  });
+  const understood = understandMessage(message, context);
+  const command = understood.command;
+  const startedAt = Date.now();
+  const finish = (payload: any) => {
+    const reply = String(payload.reply || '');
+    memoryState.directives.push({ id: `dir-a-${Date.now()}`, role: 'assistant', content: reply, timestamp: nowTime, commanderTitle: titleCap, tools: (payload.toolCalls || []).map((t: any) => t.name || t) });
     saveMemory(memoryState);
-    return res.json(localFeature);
+    return res.json({
+      ...payload,
+      intent: understood.intent,
+      understoodAs: command,
+      context: { summary: context.summary, lastUserGoal: context.lastUserGoal, recentTopics: context.recentTopics },
+      workingStatus: { label: 'Done', detail: understood.statusDetail, elapsedMs: Date.now() - startedAt },
+    });
+  };
+
+  if (understood.intent === 'context') {
+    return finish({ reply: contextReply(context, titleCap), toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true });
   }
+
+  const localFeature = await handleLocalFeature(command, titleCap);
+  if (localFeature) return finish(localFeature);
 
   const requestedProviderRaw = String(providerSettings?.provider || '').toLowerCase();
   const requestedProvider = normalizeProviderId(requestedProviderRaw);
   const activeProvider = requestedProvider || selectedProviderId();
   let providerNote = '';
+  const system = [
+    ATLAS_SYSTEM_INSTRUCTION,
+    `Address the user as '${titleCap}'. Talk naturally. The user does not need exact commands.`,
+    'Use tools when they help. Approval gates and permissions are enforced by Atlas, never bypass them.',
+    context.summary ? `Conversation context across tasks: ${context.summary}` : '',
+    buildMemoryContextPrompt(),
+    learningContextForPrompt(),
+  ].filter(Boolean).join('\n\n');
 
-  // Atlas Cloud: sign in, no key handling. The key lives on the cloud
-  // server environment only.
   if (requestedProviderRaw === 'cloud') {
     try {
       const out = await cloudProxy('/api/cloud/chat', providerSettings, {
-        message,
-        history: Array.isArray(history) ? history.slice(-8) : [],
+        message: command,
+        history: historyTurns.slice(-10),
+        context: { summary: context.summary },
         commanderTitle: titleCap,
       });
       const reply = String(out?.reply || '').trim();
       if (!reply) throw new Error('Atlas Cloud returned an empty reply.');
-      memoryState.directives.push({ id: `dir-a-${Date.now()}`, role: 'assistant', content: reply, timestamp: nowTime, commanderTitle: titleCap, tools: [] });
-      saveMemory(memoryState);
-      return res.json({ reply, toolCalls: [], chainedSteps: 0, modelUsed: out.modelUsed || 'atlas-cloud', provider: 'cloud', localMode: false });
+      return finish({ reply, toolCalls: [], chainedSteps: 0, modelUsed: out.modelUsed || 'atlas-cloud', provider: 'cloud', localMode: false });
     } catch (err: any) {
-      providerNote = ` ${String(err?.message || err)} Falling back to local mode.`;
+      providerNote = ` ${String(err?.message || err)} I recovered in local mode instead of stopping.`;
     }
   }
 
-  if ((requestedProvider && requestedProvider !== 'local') || (activeProvider !== 'gemini' && activeProvider !== 'local')) {
+  if (activeProvider !== 'local' && requestedProviderRaw !== 'cloud') {
     try {
-      const out = await chatWithProvider(activeProvider, {
-        message,
-        history: Array.isArray(history) ? history : [],
-        system: [
-          ATLAS_SYSTEM_INSTRUCTION,
-          `Address the user as '${titleCap}'.`,
-          'Local Atlas skills, planning with approval gates, data tools, tasks, and memory run on this machine. For computer actions, tell the user the exact Atlas command to say, for example: make a plan to organize my Downloads, then run the plan, then approve.',
-          buildMemoryContextPrompt(),
-        ].filter(Boolean).join('\n\n'),
-      }, requestedProvider ? requestProviderOverride(providerSettings) : undefined);
-      memoryState.directives.push({ id: `dir-a-${Date.now()}`, role: 'assistant', content: out.reply, timestamp: nowTime, commanderTitle: titleCap, tools: [] });
-      saveMemory(memoryState);
-      return res.json({ reply: out.reply, toolCalls: [], chainedSteps: 0, modelUsed: `${out.provider}:${out.model}`, provider: out.provider, localMode: false });
-    } catch (err: any) {
-      providerNote = ` ${String(err?.message || err)} Falling back to local mode.`;
-    }
-  }
-
-  if (requestedProviderRaw === 'cloud' || activeProvider === 'local' || !aiClient || !apiKey) {
-    const lower = message.trim().toLowerCase();
-    let reply = `Atlas local mode is ready, ${titleCap}. Voice, typing, planning, data tools, tasks, memory, and demo work now. For full AI answers, choose a provider in your local .env file: Gemini, OpenAI, Anthropic Claude, OpenRouter, Groq, or local Ollama. Say run demo, or what can you do.${providerNote}`;
-    if (lower.includes('time')) reply = `The time is ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}, ${titleCap}.`;
-    else if (lower.includes('date') || lower.includes('today')) reply = `Today is ${new Date().toLocaleDateString([], { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}, ${titleCap}.`;
-    else if (lower.includes('help') || lower.includes('what can you do')) reply = `I can listen and talk back, organize files, open apps, check system status, and help with code and market analysis when an AI key is added. Tap the mic or press Alt plus Space to speak.`;
-    else if (lower.includes('hello') || lower.includes('hi')) reply = `Hello, ${titleCap}. Atlas is ready. Speak or type a command.`;
-    memoryState.directives.push({ id: `dir-a-${Date.now()}`, role: 'assistant', content: reply, timestamp: nowTime, commanderTitle: titleCap, tools: [] });
-    saveMemory(memoryState);
-    return res.json({ reply, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true });
-  }
-
-  const selectedModel =
-    typeof atlasModel === 'string' && ALLOWED_ATLAS_MODELS.includes(atlasModel as AtlasModelId)
-      ? (atlasModel as AtlasModelId)
-      : memoryState.preferences.atlasModel || normalizeAtlasModel(process.env.ATLAS_MODEL);
-  const CANDIDATE_MODELS = Array.from(
-    new Set([selectedModel, 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'])
-  );
-
-  const memoryPrompt = buildMemoryContextPrompt();
-  const hasFreshScreen = Boolean(latestScreenFrame && Date.now() - latestScreenFrame.capturedAt < 120_000);
-
-  const systemInstruction = [
-    ATLAS_SYSTEM_INSTRUCTION,
-    `Operator Address: Address the commander as '${titleCap}'.`,
-    `Device Telemetry Context: Coordinates ${JSON.stringify(deviceCoords || {})}. Live Screen Buffer Available: ${hasFreshScreen}.`,
-    lastValidSpecs
-      ? `Latest Telemetry Snapshot: CPU ${lastValidSpecs.cpu.usage_percent}%, RAM ${lastValidSpecs.memory.usage_percent}%, Active Net Conns ${lastValidSpecs.network?.active_connections ?? 0}.`
-      : '',
-    memoryPrompt,
-    `CRITICAL DIRECTIVE: Autonomously chain multiple tools when needed to complete complex requests (e.g., list_processes + kill_process, or scan_network_connections + get_system_specs, or analyze_screen_content). Once tools finish, deliver a crisp, witty, hyper-capable tactical briefing in 1-3 sharp sentences.`,
-  ]
-    .filter(Boolean)
-    .join('\n\n');
-
-  let lastApiError: any = null;
-
-  for (const modelName of CANDIDATE_MODELS) {
-    try {
-      const userParts: any[] = [{ text: message }];
-      if (hasFreshScreen && latestScreenFrame) {
-        userParts.push({
-          inlineData: {
-            mimeType: latestScreenFrame.mimeType,
-            data: latestScreenFrame.data,
-          },
-        });
-      }
-
-      const conversationContents: any[] = [
-        ...((history || []).slice(-8).map((h: any) => ({
-          role: h.role === 'assistant' ? 'model' : 'user',
-          parts: [{ text: String(h.content || '') }],
-        }))),
-        {
-          role: 'user',
-          parts: userParts,
-        },
-      ];
-
-      const executedTools: any[] = [];
-      let finalReply = '';
-      let chainedSteps = 0;
-      const MAX_TOOL_TURNS = 5;
-
-      for (let turn = 0; turn < MAX_TOOL_TURNS; turn++) {
-        const response = await aiClient.models.generateContent({
-          model: modelName,
-          contents: conversationContents,
-          config: {
-            systemInstruction,
-            tools: [{ functionDeclarations: toolDeclarations }],
-          },
-        });
-
-        const candidate = response.candidates?.[0];
-        const modelContent = candidate?.content;
-        const functionCalls =
-          response.functionCalls ||
-          modelContent?.parts?.filter((p: any) => p.functionCall)?.map((p: any) => p.functionCall) ||
-          [];
-
-        if (functionCalls.length > 0 && modelContent) {
-          chainedSteps += 1;
-          conversationContents.push(modelContent);
-
-          const functionResponseParts: any[] = [];
-          const pendingConfirmations: any[] = [];
-          for (const fc of functionCalls) {
-            const fcName = fc.name || '';
-            const fcArgs = {
-              ...(fc.args || {}),
-              ...(fcName === 'get_weather' && deviceCoords ? deviceCoords : {}),
-            };
-            const permKey = getServerPermissionKey(fcName, fcArgs);
-            let toolResult: any;
-
-            if (permKey && userPermissions[permKey] === false) {
-              toolResult = {
-                status: 'denied',
-                permission_required: permKey,
-                message: `Blocked because the "${permKey}" permission is disabled in Atlas Permissions.`,
-              };
-            } else {
-              const confirmInfo = requiresSafeConfirmation(fcName, fcArgs);
-              if (confirmInfo) {
-                const pendingItem = {
-                  id: `confirm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                  toolName: fcName,
-                  args: fcArgs,
-                  reason: confirmInfo.reason,
-                  severity: confirmInfo.severity,
-                  permissionKey: permKey || undefined,
-                  commandPreview: confirmInfo.commandPreview,
-                  requestedAt: new Date().toISOString(),
-                };
-                pendingConfirmations.push(pendingItem);
-                toolResult = {
-                  status: 'awaiting_approval',
-                  message: `Awaiting user Safe Mode confirmation before running ${fcName}.`,
-                  confirmation: pendingItem,
-                };
-              } else {
-                toolResult = await executeToolWithSelfHealing(fcName, fcArgs);
-              }
-            }
-
-            executedTools.push({
-              name: fcName,
-              args: fc.args || {},
-              result: toolResult,
-              step: chainedSteps,
-            });
-            functionResponseParts.push({
-              functionResponse: {
-                id: fc.id,
-                name: fcName,
-                response: { result: toolResult },
-              },
-            });
-          }
-
-          if (pendingConfirmations.length > 0) {
-            const summaryMsg = `Holding ${pendingConfirmations.length} action(s) for your Safe Mode approval, ${titleCap}. Please review and click Approve or Deny.`;
-            return res.json({
-              reply: summaryMsg,
-              toolCalls: executedTools,
-              pendingConfirmations,
-              chainedSteps,
-              modelUsed: modelName,
-            });
-          }
-
-          conversationContents.push({
-            role: 'user',
-            parts: functionResponseParts,
-          });
-          continue;
+      const execute = async (toolName: string, toolArgs: Record<string, any>) => {
+        const args = { ...(toolArgs || {}), ...(toolName === 'get_weather' && deviceCoords ? deviceCoords : {}) };
+        const permKey = getServerPermissionKey(toolName, args);
+        if (permKey && userPermissions[permKey] === false) {
+          return { status: 'denied', permission_required: permKey, message: `Blocked because the "${permKey}" permission is disabled in Atlas Permissions.` };
         }
-
-        finalReply = (response.text || '').trim();
-        break;
-      }
-
-      // Final synthesis if model stopped right after max tool turns without text
-      if (!finalReply && executedTools.length > 0) {
-        const followUp = await aiClient.models.generateContent({
-          model: modelName,
-          contents: [
-            ...conversationContents,
-            {
-              role: 'user',
-              parts: [{ text: `Summarize the executed tool results concisely for ${titleCap}.` }],
-            },
-          ],
-          config: { systemInstruction },
-        });
-        finalReply = (followUp.text || '').trim();
-      }
-
-      if (finalReply) {
-        memoryState.directives.push({
-          id: `dir-a-${Date.now()}`,
-          role: 'assistant',
-          content: finalReply,
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          commanderTitle: titleCap,
-          tools: executedTools.map((t) => t.name),
-        });
-        saveMemory(memoryState);
-        void runAsyncPostTurnLearning(
-          message,
-          finalReply,
-          executedTools.map((t) => t.name)
-        );
-
-        return res.json({
-          reply: finalReply,
-          toolCalls: executedTools,
-          chainedSteps,
-          modelUsed: modelName,
-        });
-      }
+        const confirmInfo = requiresSafeConfirmation(toolName, args);
+        if (confirmInfo) {
+          const pendingItem = {
+            id: `confirm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            toolName, args, reason: confirmInfo.reason, severity: confirmInfo.severity,
+            permissionKey: permKey || undefined, commandPreview: confirmInfo.commandPreview,
+            requestedAt: new Date().toISOString(),
+          };
+          return { status: 'awaiting_approval', message: `Awaiting your approval before running ${toolName}.`, confirmation: pendingItem };
+        }
+        return executeToolWithSelfHealing(toolName, args);
+      };
+      const out = await chatWithTools(activeProvider, {
+        message: command, history: historyTurns, system,
+      }, toolDeclarations, execute, requestedProvider ? requestProviderOverride(providerSettings) : undefined);
+      void runAsyncPostTurnLearning(message, out.reply, out.toolCalls.map((t: any) => t.name));
+      return finish({
+        reply: out.reply, toolCalls: out.toolCalls, pendingConfirmations: out.pendingConfirmations,
+        chainedSteps: out.chainedSteps, modelUsed: `${out.provider}:${out.model}`,
+        provider: out.provider, localMode: false,
+      });
     } catch (err: any) {
-      lastApiError = err;
-      console.warn(`Model ${modelName} call exception:`, err?.status, err?.message?.slice(0, 140));
+      providerNote = ` ${String(err?.message || err)} I recovered in local mode instead of stopping.`;
     }
   }
 
-  return res.status(502).json({
-    error:
-      lastApiError?.message ||
-      'Unable to reach Gemini API. Verify GEMINI_API_KEY in Settings > Secrets.',
-  });
+  const lower = command.trim().toLowerCase();
+  let reply = `I understand, ${titleCap}. Local mode is ready for voice, planning, files, email drafts, data tools, tasks, memory, briefing, focus, and demo. For full AI answers, use Atlas Cloud by signing in, or choose OpenAI, Claude, OpenRouter, or Ollama. Try saying: make a plan, run demo, or what can you do.${providerNote}`;
+  if (understood.intent === 'time') reply = `The time is ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}, ${titleCap}.`;
+  else if (understood.intent === 'date') reply = `Today is ${new Date().toLocaleDateString([], { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}, ${titleCap}.`;
+  else if (understood.intent === 'help') reply = `Talk to me in normal words, ${titleCap}. I can plan work, organize files with preview, draft email, clean data, remember notes, queue tasks, brief you, time focus, and check your computer. Say run demo to see me work.`;
+  else if (understood.intent === 'greeting') reply = `Hello, ${titleCap}. Atlas is ready. Tell me what you need, in normal words.`;
+  else if (lower.includes('shorter') || lower.includes('simpler')) reply = `Saved, ${titleCap}. I will keep answers shorter and simpler.`;
+  return finish({ reply, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true, recovered: Boolean(providerNote) });
 });
 
 // Single Tool Test Execution Route
@@ -3768,8 +3496,8 @@ app.post('/api/cloud/chat', async (req: Request, res: Response) => {
     const title = req.body?.commanderTitle === 'Madam' ? 'Madam' : 'Sir';
     const out = await chatWithProvider(provider, {
       message,
-      history: Array.isArray(req.body?.history) ? req.body.history.slice(-8) : [],
-      system: `${ATLAS_SYSTEM_INSTRUCTION}\nAddress the user as '${title}'. The user signed in to Atlas Cloud and handles no keys. Local Atlas skills and approval gates run on their computer. ${learningContextForPrompt()}`,
+      history: Array.isArray(req.body?.history) ? req.body.history.slice(-10) : [],
+      system: `${ATLAS_SYSTEM_INSTRUCTION}\nAddress the user as '${title}'. The user signed in to Atlas Cloud and handles no keys. Local Atlas skills and approval gates run on their computer. ${req.body?.context?.summary ? `Context: ${String(req.body.context.summary).slice(0, 1000)}` : ''} ${learningContextForPrompt()}`,
     });
     return res.json({ status: 'success', reply: out.reply, modelUsed: `${out.provider}:${out.model}`, provider: 'cloud' });
   } catch (err: any) {
