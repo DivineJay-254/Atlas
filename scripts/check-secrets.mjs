@@ -8,8 +8,13 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
 
 const PATTERNS = [
+  ['Anthropic key', /\bsk-ant-[A-Za-z0-9_-]{20,}\b/],
+  ['OpenRouter key', /\bsk-or-[A-Za-z0-9_-]{20,}\b/],
   ['OpenAI style key', /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b/],
   ['Google API key', /\bAIza[A-Za-z0-9_-]{20,}\b/],
+  ['Google OAuth client secret', /\bGOCSPX-[A-Za-z0-9_-]{10,}\b/],
+  ['Legacy provider key', /\bgsk_[A-Za-z0-9]{20,}\b/],
+  ['Stripe style key', /\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}\b/],
   ['GitHub token', /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/],
   ['GitHub fine grained token', /\bgithub_pat_[A-Za-z0-9_]{20,}\b/],
   ['Slack token', /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/],
@@ -34,6 +39,10 @@ for (const file of files) {
   if (SKIP.test(file)) continue;
   if (/(^|\/)\.env($|\.)/.test(file) && !file.endsWith('.env.example')) {
     findings.push(`${file}: environment file is tracked. Keep real values in host settings only.`);
+    continue;
+  }
+  if (/(^|\/)(\.dev\.vars|credentials.*\.json|service-account.*\.json|firebase-applet-config\.json)$/i.test(file)) {
+    findings.push(`${file}: credential file is tracked. Keep it out of Git and rotate anything inside.`);
     continue;
   }
   let text = '';
