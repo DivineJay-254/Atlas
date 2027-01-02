@@ -3822,7 +3822,7 @@ app.get('/api/cloud/health', (_req: Request, res: Response) => {
 // There is no send endpoint. Microsoft remains a setup scaffold.
 app.get('/api/version', (_req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
-  return res.json({ status: 'ok', version: '2027.01.02.8', voiceVersion: 3, timestamp: new Date().toISOString() });
+  return res.json({ status: 'ok', version: '2027.01.02.9', voiceVersion: 3, timestamp: new Date().toISOString() });
 });
 app.get('/api/connections', async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');

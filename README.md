@@ -48,8 +48,8 @@ Atlas is made for people who do not want technical setup. On the hosted Atlas pa
 | Windows 10 or 11 | [Atlas for Windows](https://github.com/DivineJay-254/Atlas/releases/latest/download/Atlas-Windows-Setup.exe) |
 | Mac with Apple silicon, M1 to M4 | [Atlas for Mac, Apple silicon](https://github.com/DivineJay-254/Atlas/releases/latest/download/Atlas-macOS-arm64.dmg) |
 | Mac with Intel | [Atlas for Mac, Intel](https://github.com/DivineJay-254/Atlas/releases/latest/download/Atlas-macOS-x64.dmg) |
-| Linux, most computers | [Atlas for Linux, AppImage](https://github.com/DivineJay-254/Atlas/releases/latest/download/Atlas-Linux-x64.AppImage) |
-| Ubuntu or Debian | [Atlas for Linux, Debian package](https://github.com/DivineJay-254/Atlas/releases/latest/download/Atlas-Linux-x64.deb) |
+| Linux, most computers | [Atlas for Linux, AppImage](https://github.com/DivineJay-254/Atlas/releases/latest/download/Atlas-Linux-x86_64.AppImage) |
+| Ubuntu or Debian | [Atlas for Linux, Debian package](https://github.com/DivineJay-254/Atlas/releases/latest/download/Atlas-Linux-amd64.deb) |
 
 1. Download the file for your computer.
 2. Install it. On Windows, open the installer and follow the steps. On Mac, open the file and drag Atlas into Applications. On Linux, open the AppImage, or install the Debian package.

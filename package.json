@@ -111,9 +111,9 @@
         }
       ],
       "icon": "public/pwa-512x512.png",
-    
-      "artifactName": "Atlas-Windows-Setup.${ext}"
-    
+      "publisherName": "Avan Makerspace",
+      "artifactName": "Atlas-Windows-Setup.${ext}",
+      "signAndEditExecutable": false
     },
     "nsis": {
       "oneClick": false,
@@ -167,7 +167,13 @@
         "repo": "Atlas",
         "releaseType": "release"
       }
-    ]
+    ],
+    "appImage": {
+      "artifactName": "Atlas-Linux-x86_64.${ext}"
+    },
+    "deb": {
+      "artifactName": "Atlas-Linux-amd64.${ext}"
+    }
   },
   "author": "Divine Akena, Avan Makerspace",
   "homepage": "https://github.com/DivineJay-254/Atlas",
