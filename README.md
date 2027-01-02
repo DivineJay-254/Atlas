@@ -17,7 +17,7 @@ Atlas is for anybody who uses the internet and needs help: students, creators, s
 - **Memory and a task queue.** Tell Atlas what to remember. Queue tasks and track their status, so work is managed instead of forgotten.
 - **Learning loop.** Rate a result, correct Atlas, or state a preference. Feedback becomes local lessons Atlas uses next time. Ask: **what have you learned**.
 - **Optional Hey Atlas wake word.** Off by default for privacy. Turn it on in Settings if you want hands free start, or keep push to talk.
-- **Email and calendar connections.** Google and Microsoft OAuth scaffolding with read and draft scopes. Atlas drafts, you approve sending.
+- **Email and calendar connections.** Real Google Gmail and Calendar OAuth, server side, with encrypted tokens. Atlas reads and drafts. There is no send endpoint, so sending stays your action.
 - **Daily essentials.** System check with live CPU, memory, disk, and battery. Morning briefing. Focus timer. Computer vision with camera or screen capture.
 - **Code help in any language**, market analysis help where you approve every trade, and a skills registry that lists exactly what Atlas can do.
 
@@ -211,16 +211,19 @@ The health response reports provider, model, cloud token configured or not, and 
 
 ## Email and calendar
 
-Atlas can connect to Google Gmail and Calendar, or Microsoft Outlook and Calendar, through OAuth. The app contains no secrets. An operator sets the client id and redirect address in the server environment. The client secret and refresh tokens stay on the server, encrypted at rest in production.
+Atlas connects to Google Gmail and Calendar through OAuth, tied to your signed in Atlas account. The app contains no secrets. An operator sets the Google client id, client secret, and redirect address in the server environment. Tokens stay on the server, encrypted at rest. Microsoft remains a setup scaffold. Full setup is in docs/CONNECTIONS.md. The production redirect URI is https://atlas-blue-nine-21.vercel.app/api/connections/google/callback.
 
 Scopes are read and draft only. Atlas can read mail and calendar to help plan, and draft replies for review. Sending mail and changing calendar events always need your approval.
 
 ```text
 GET  /api/connections
 POST /api/connections/google/start
-POST /api/connections/microsoft/start
 GET  /api/connections/google/callback
-GET  /api/connections/microsoft/callback
+POST /api/connections/google/disconnect
+GET  /api/connections/google/gmail
+GET  /api/connections/google/gmail/message?id=...
+POST /api/connections/google/gmail/draft
+GET  /api/connections/google/calendar
 ```
 
 Until an operator configures OAuth, Atlas says setup needed and keeps working with drafts and local skills.

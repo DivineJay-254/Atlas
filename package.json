@@ -64,6 +64,7 @@
       "dist/**",
       "electron/**",
       "server.ts",
+      "api/**",
       "src/services/**",
       "src/types.ts",
       "package.json",

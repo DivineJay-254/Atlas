@@ -218,9 +218,9 @@ export function connectionStatus() {
   ];
   return {
     status: 'success',
-    note: 'Connections are optional. Atlas works without them. Sending mail and changing calendar events always need your approval.',
+    note: 'Google Gmail and Calendar connect with your approval. Atlas reads and drafts only, with no send endpoint.',
     providers: defs.map((d) => {
-      const configured = Boolean(envOf(d.clientIdEnv) && envOf(d.redirectEnv));
+      const configured = Boolean(envOf(d.clientIdEnv) && envOf(d.secretEnv));
       return { ...d, configured, connected: false, state: configured ? 'ready_to_connect' : 'setup_needed', serverSecretConfigured: Boolean(envOf(d.secretEnv)) };
     }),
   };
