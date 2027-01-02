@@ -17,6 +17,10 @@ import {
   normalizeSpeech, send,
 } from './_lib.js';
 import { adminStats, recordAccountLogin } from './_accounts.js';
+import { calendarList, disconnectGoogle, gmailDraft, gmailList, gmailRead, googleCallback, googleStatusFor, startGoogleConnection } from './_google.js';
+
+export const ATLAS_BUILD_VERSION = '2027.01.02.2';
+export const ATLAS_VOICE_VERSION = 2;
 
 
 // /api/alerts
@@ -88,6 +92,7 @@ async function chat(req, res) {
   if (/(computer control|control status|emergency stop|organize|preview.*downloads|data tools)/.test(lower)) return done({ reply: `For that part, Atlas needs to be running right on your computer. From this hosted copy I can't see your screen or move your mouse. Run Atlas locally on Windows, macOS, or full Linux, and I can help hands on, with your okay at each step.`, mode: 'vercel', localComputer: false, toolCalls: [], modelUsed: 'local-mode' });
   if (/(vision|camera|screen)/.test(lower)) return done({ reply: `I'm ready to look. Tap Computer Vision, allow your camera or screen, then tap Analyze and I'll tell you what I see.`, toolCalls: [], modelUsed: 'local-mode' });
 
+  if (/(email|gmail|inbox|calendar|schedule|appointment)/.test(lower)) return done({ reply: `I can help with that once Google is connected. Open Settings, then Email and calendar, and tap Connect Google. I can read your Gmail and Calendar and create drafts for your review. I never send mail or change events without your approval.`, toolCalls: [], modelUsed: 'local-mode' });
   let providerNote = '';
   try {
     const settings = req.body?.providerSettings;
@@ -158,7 +163,63 @@ async function cloudTts(req, res) {
 
 
 // /api/connections
-function connections(req, res) { send(res, connectionStatus()); }
+async function connections(req, res) {
+  const status = connectionStatus();
+  const google = await googleStatusFor(req);
+  send(res, {
+    ...status,
+    note: 'Google Gmail and Calendar can connect with your approval. Atlas reads and drafts only. Sending mail and changing calendar events always need your approval, and Atlas has no send endpoint.',
+    providers: status.providers.map((p) => (p.id === 'google' ? google : p)),
+  });
+}
+
+async function googleStart(req, res) {
+  if (req.method !== 'POST') return send(res, { error: 'POST required' }, 405);
+  const out = await startGoogleConnection(req);
+  return send(res, out.body, out.status);
+}
+
+async function googleCallbackRoute(req, res) {
+  const url = new URL(req.url || '/', 'http://atlas.local');
+  const out = await googleCallback(Object.fromEntries(url.searchParams.entries()));
+  const target = out.ok ? '/?connection=google_connected' : `/?connection=google_error&message=${encodeURIComponent(out.message || 'Google connection failed.')}`;
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Location', target);
+  if (typeof res.redirect === 'function') return res.redirect(302, target);
+  res.status(302);
+  return res.end();
+}
+
+async function googleDisconnect(req, res) {
+  if (req.method !== 'POST') return send(res, { error: 'POST required' }, 405);
+  const out = await disconnectGoogle(req);
+  return send(res, out.body, out.status);
+}
+
+async function googleGmail(req, res) {
+  const out = await gmailList(req);
+  return send(res, out.body, out.status);
+}
+
+async function googleGmailMessage(req, res) {
+  const out = await gmailRead(req);
+  return send(res, out.body, out.status);
+}
+
+async function googleGmailDraft(req, res) {
+  if (req.method !== 'POST') return send(res, { error: 'POST required' }, 405);
+  const out = await gmailDraft(req);
+  return send(res, out.body, out.status);
+}
+
+async function googleCalendar(req, res) {
+  const out = await calendarList(req);
+  return send(res, out.body, out.status);
+}
+
+function version(req, res) {
+  send(res, { status: 'ok', version: ATLAS_BUILD_VERSION, voiceVersion: ATLAS_VOICE_VERSION, timestamp: new Date().toISOString() });
+}
 
 
 // /api/demo/run
@@ -179,6 +240,7 @@ function health(req, res) {
     status: 'ok', mode: 'vercel', hosted: true, localComputer: false,
     provider: provider.selected,
     cloudReady: provider.selected !== 'local' && provider.configured && Boolean(String(process.env.ATLAS_CLOUD_TOKEN || '').trim()),
+    version: ATLAS_BUILD_VERSION, voiceVersion: ATLAS_VOICE_VERSION,
     connections: connectionStatus().providers.map((p) => ({ id: p.id, state: p.state })),
     timestamp: new Date().toISOString(),
   });
@@ -397,6 +459,14 @@ const routes = {
   'cloud/health': cloudHealth,
   'cloud/tts': cloudTts,
   'connections': connections,
+  'connections/google/start': googleStart,
+  'connections/google/callback': googleCallbackRoute,
+  'connections/google/disconnect': googleDisconnect,
+  'connections/google/gmail': googleGmail,
+  'connections/google/gmail/message': googleGmailMessage,
+  'connections/google/gmail/draft': googleGmailDraft,
+  'connections/google/calendar': googleCalendar,
+  'version': version,
   'demo/run': demoRun,
   'focus': focus,
   'health': health,

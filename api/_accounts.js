@@ -16,7 +16,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 const envOf = (name) => String(process.env[name] || '').trim();
 const memoryStore = { users: {}, logins: [] };
 
-function hashId(provider, subject) {
+export function accountHashId(provider, subject) {
   const salt = envOf('ATLAS_ACCOUNT_HASH_SALT') || 'atlas';
   return createHash('sha256').update(`${salt}:${provider}:${subject}`).digest('hex').slice(0, 32);
 }
@@ -134,7 +134,7 @@ export async function recordAccountLogin(req, { heartbeatOnly = false } = {}) {
   if (identity.admin) return { status: 400, body: { status: 'error', message: 'Admin token is not a user account.' } };
 
   const now = new Date();
-  const id = hashId(identity.provider, identity.subject);
+  const id = accountHashId(identity.provider, identity.subject);
   const store = await loadStore();
   const existing = store.users[id];
   const user = existing || {
