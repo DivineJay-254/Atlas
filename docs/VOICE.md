@@ -47,3 +47,18 @@ Settings, AI Provider and Your Key, Lower Atlas voice when I talk.
 Kokoro and provider audio duck by volume. Browsers do not reliably
 change a browser voice volume after speech starts, so the browser
 voice pauses and resumes instead.
+
+## Fast natural conversation
+
+Atlas streams replies from the brain. Text appears as it is written,
+and Atlas starts speaking the first complete sentence while the rest
+is still arriving. Ordinary conversation uses a smaller, faster
+generation budget. Detail, code, teaching, and writing requests get
+more room automatically.
+
+The microphone stays armed while Atlas speaks when voice is on.
+Atlas ducks quickly when you start talking, then stops speaking and
+listens to your interruption. It filters out transcripts that match
+its own current words so it does not interrupt itself. Saying stop,
+wait, or simply starting a new thought is enough. No wake word is
+needed mid conversation.
