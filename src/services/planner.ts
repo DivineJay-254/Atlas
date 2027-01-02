@@ -244,7 +244,7 @@ function trace(plan: AtlasPlan, event: string, detail: string): void {
   plan.updatedAt = new Date().toISOString();
 }
 
-export function makePlan(goalInput: string): AtlasPlan {
+export function makePlan(goalInput: string, contextSummary = ''): AtlasPlan {
   const goal = String(goalInput || '').trim().slice(0, 500);
   if (!goal) throw new Error('Tell Atlas the goal to plan.');
   const lower = goal.toLowerCase();
@@ -263,6 +263,9 @@ export function makePlan(goalInput: string): AtlasPlan {
   } else if (/(open|go to|visit).*(youtube|gmail|google|github|browser|website)/.test(lower)) {
     const site = lower.match(/(youtube|gmail|google|github)/)?.[1] || 'google';
     steps.push(step(`Open ${site} in the browser`, 'open_browser', 'act', `Open ${site} like a person would. Needs your approval.`));
+  } else if (/(study|learn|homework|exam|research|compare|shop|buy|form|apply|job|application|write|essay|code|debug|calendar|schedule|youtube|video)/.test(lower)) {
+    steps.push(step('Gather what is needed', 'status', 'read', 'Use conversation context and memory so the goal is not treated as isolated.'));
+    steps.push(step('Draft the next result', 'email_draft', 'read', 'Prepare a draft, outline, comparison, or checklist for review. Nothing is sent, bought, or submitted without approval.'));
   } else if (/(system|cpu|ram|memory|battery)/.test(lower)) {
     steps.push(step('Check the system', 'status', 'read', 'Read live CPU, memory, disk, and battery from this machine.'));
   } else {
@@ -273,7 +276,7 @@ export function makePlan(goalInput: string): AtlasPlan {
   steps.push(step('Verify the result', 'verify', 'read', 'Confirm the outcome and check for errors before reporting back.'));
   steps.push(step('Report back', 'report', 'read', 'Summarize what was done, what was skipped, and what needs you.'));
 
-  const task = createTask(goal, 'Planner goal', 'normal');
+  const task = createTask(goal, contextSummary ? `Planner goal. Context: ${contextSummary.slice(0, 500)}` : 'Planner goal', 'normal');
   const plan: AtlasPlan = {
     id: crypto.randomUUID(),
     goal,
@@ -391,12 +394,30 @@ export async function runPlan(planId: string, options: { approveAll?: boolean; a
       if (current.status !== 'blocked') current.status = 'done';
       trace(plan, current.status, current.title);
     } catch (err: any) {
-      current.status = 'failed';
-      current.result = { error: String(err?.message || err) };
-      plan.status = 'failed';
-      updateTask(plan.taskId, { status: 'failed', result: String(err?.message || err) });
-      trace(plan, 'failed', `${current.title}: ${String(err?.message || err)}`);
-      return plan;
+      const message = String(err?.message || err);
+      // Recovery: retry read only steps once. If a step still fails,
+      // mark it blocked and keep going to verify and report, instead
+      // of abandoning the whole plan. Gated steps are never retried
+      // silently, because they need a person.
+      if (current.tier === 'read' && !(current as any).retried) {
+        (current as any).retried = true;
+        trace(plan, 'retry', `${current.title} failed once (${message}). Retrying once.`);
+        try {
+          await executeStep(plan, current, options.args || {});
+          if (current.status !== 'blocked') current.status = 'done';
+          trace(plan, 'recovered', `${current.title} succeeded on retry.`);
+          continue;
+        } catch (retryErr: any) {
+          current.status = 'blocked';
+          current.result = { error: String(retryErr?.message || retryErr), recovered: true, note: 'Step failed twice. Atlas continued with the remaining steps.' };
+          trace(plan, 'blocked', `${current.title}: ${String(retryErr?.message || retryErr)}. Continuing plan.`);
+          continue;
+        }
+      }
+      current.status = 'blocked';
+      current.result = { error: message, recovered: true, note: 'Atlas continued with the remaining steps and will report this limit.' };
+      trace(plan, 'blocked', `${current.title}: ${message}. Continuing plan.`);
+      continue;
     }
   }
 

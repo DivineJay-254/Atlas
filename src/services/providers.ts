@@ -1,19 +1,15 @@
 // Atlas AI provider choice.
 //
-// Atlas is not locked to one AI company. Pick a provider in your local
-// .env file, add that provider key in the same file, and restart Atlas.
-// Keys stay on your machine. Atlas never returns key values from any API,
-// never logs them, and never needs them in the browser.
+// Providers are only OpenAI, Atlas Cloud, OpenRouter, Claude, Ollama,
+// and local mode. Atlas Cloud is handled by the server proxy and is
+// the recommended path for non technical users: sign in, no key.
+// OpenAI is the default server provider when a key is present.
 //
-//   ATLAS_PROVIDER=gemini | openai | anthropic | openrouter | groq | ollama | local
-//   ATLAS_MODEL=<model id for the chosen provider, optional>
-//
-// With no provider configured, Atlas runs in local mode: voice, planning,
-// data tools, files, tasks, memory, and demo all work. Full AI chat
-// answers need a configured provider. Ollama runs a model on your own
-// computer, so chat can stay fully local too.
+// Keys stay in the server environment or, for advanced bring your own
+// key use, in the user browser for one request. Atlas never returns
+// or logs key values.
 
-export type ProviderId = 'gemini' | 'openai' | 'anthropic' | 'openrouter' | 'groq' | 'ollama' | 'local';
+export type ProviderId = 'openai' | 'anthropic' | 'openrouter' | 'ollama' | 'local';
 
 interface ProviderDef {
   id: Exclude<ProviderId, 'local'>;
@@ -23,55 +19,41 @@ interface ProviderDef {
   defaultModel: string;
   baseUrlEnv: string | null;
   defaultBaseUrl: string;
-  kind: 'gemini' | 'openai-compatible' | 'anthropic';
+  kind: 'openai-compatible' | 'anthropic';
   note: string;
 }
 
 export const PROVIDERS: ProviderDef[] = [
   {
-    id: 'gemini', label: 'Google Gemini', keyEnv: 'GEMINI_API_KEY', modelEnv: 'GEMINI_MODEL',
-    defaultModel: 'gemini-2.5-flash', baseUrlEnv: null, defaultBaseUrl: '',
-    kind: 'gemini',
-    note: 'Full Atlas path, including tool chaining, semantic vision, and voice synthesis.',
-  },
-  {
     id: 'openai', label: 'OpenAI', keyEnv: 'OPENAI_API_KEY', modelEnv: 'OPENAI_MODEL',
     defaultModel: 'gpt-4o-mini', baseUrlEnv: 'OPENAI_BASE_URL', defaultBaseUrl: 'https://api.openai.com/v1',
     kind: 'openai-compatible',
-    note: 'Chat answers through the OpenAI API. Local skills, planning, and data tools work as usual.',
+    note: 'Default full Atlas path: chat, tool calling, vision, and provider voice.',
   },
   {
-    id: 'anthropic', label: 'Anthropic Claude', keyEnv: 'ANTHROPIC_API_KEY', modelEnv: 'ANTHROPIC_MODEL',
+    id: 'anthropic', label: 'Claude', keyEnv: 'ANTHROPIC_API_KEY', modelEnv: 'ANTHROPIC_MODEL',
     defaultModel: 'claude-3-5-sonnet-latest', baseUrlEnv: 'ANTHROPIC_BASE_URL', defaultBaseUrl: 'https://api.anthropic.com/v1',
     kind: 'anthropic',
-    note: 'Chat answers through the Anthropic Messages API. Local skills, planning, and data tools work as usual.',
+    note: 'Chat, tool calling, and vision through Claude. Voice uses Atlas Cloud, OpenAI, or browser speech.',
   },
   {
     id: 'openrouter', label: 'OpenRouter', keyEnv: 'OPENROUTER_API_KEY', modelEnv: 'OPENROUTER_MODEL',
     defaultModel: 'openai/gpt-4o-mini', baseUrlEnv: 'OPENROUTER_BASE_URL', defaultBaseUrl: 'https://openrouter.ai/api/v1',
     kind: 'openai-compatible',
-    note: 'One key, many models. Set OPENROUTER_MODEL to any model id OpenRouter offers.',
-  },
-  {
-    id: 'groq', label: 'Groq', keyEnv: 'GROQ_API_KEY', modelEnv: 'GROQ_MODEL',
-    defaultModel: 'llama-3.3-70b-versatile', baseUrlEnv: 'GROQ_BASE_URL', defaultBaseUrl: 'https://api.groq.com/openai/v1',
-    kind: 'openai-compatible',
-    note: 'Fast open model inference. Chat answers through the Groq API.',
+    note: 'One key, many models. Tool calling and vision depend on the model you choose.',
   },
   {
     id: 'ollama', label: 'Ollama (local)', keyEnv: null, modelEnv: 'OLLAMA_MODEL',
     defaultModel: 'llama3.1', baseUrlEnv: 'OLLAMA_BASE_URL', defaultBaseUrl: 'http://localhost:11434/v1',
     kind: 'openai-compatible',
-    note: 'Runs on your own computer. No key, no cloud. Install Ollama and pull a model first, for example: ollama pull llama3.1',
+    note: 'Runs on your own computer. No key, no cloud. Pull a model first, for example: ollama pull llama3.1',
   },
 ];
 
 const ALIASES: Record<string, ProviderId> = {
-  gemini: 'gemini', google: 'gemini',
   openai: 'openai', gpt: 'openai', chatgpt: 'openai',
   anthropic: 'anthropic', claude: 'anthropic',
   openrouter: 'openrouter',
-  groq: 'groq',
   ollama: 'ollama',
   local: 'local', none: 'local', offline: 'local',
 };
@@ -84,22 +66,9 @@ export function providerDef(id: ProviderId): ProviderDef | null {
   return PROVIDERS.find((p) => p.id === id) || null;
 }
 
-export function isConfigured(id: ProviderId): boolean {
-  if (id === 'local') return true;
-  const def = providerDef(id);
-  if (!def) return false;
-  if (id === 'ollama') {
-    // Ollama needs no key. It counts as configured when chosen, or when
-    // the user set its model or base URL on purpose.
-    return selectedProviderId() === 'ollama' || Boolean(env('OLLAMA_MODEL') || env('OLLAMA_BASE_URL'));
-  }
-  return Boolean(env(def.keyEnv));
-}
-
 export function selectedProviderId(): ProviderId {
   const raw = env('ATLAS_PROVIDER').toLowerCase();
   if (raw && ALIASES[raw]) return ALIASES[raw];
-  // No explicit choice: use the first provider with a key present.
   for (const def of PROVIDERS) {
     if (def.keyEnv && env(def.keyEnv)) return def.id;
   }
@@ -107,12 +76,17 @@ export function selectedProviderId(): ProviderId {
   return 'local';
 }
 
+export function isConfigured(id: ProviderId): boolean {
+  if (id === 'local') return true;
+  const def = providerDef(id);
+  if (!def) return false;
+  if (id === 'ollama') return selectedProviderId() === 'ollama' || Boolean(env('OLLAMA_MODEL') || env('OLLAMA_BASE_URL'));
+  return Boolean(env(def.keyEnv));
+}
+
 export function providerModel(id: ProviderId): string {
   const def = providerDef(id);
   if (!def) return 'local-mode';
-  // ATLAS_MODEL wins, then the provider specific model, then the default.
-  // Exception: legacy ATLAS_MODEL values for Gemini are handled by the
-  // Gemini chat path in server.ts.
   return env('ATLAS_MODEL') || env(def.modelEnv) || def.defaultModel;
 }
 
@@ -124,7 +98,8 @@ export function providerStatus() {
     configured: isConfigured(selected),
     model: selected === 'local' ? 'local-mode' : providerModel(selected),
     localFallback: true,
-    note: 'Keys are read from the local .env file only. Atlas never returns or logs key values. With no provider configured, Atlas runs in local mode.',
+    providersAvailable: ['OpenAI', 'Atlas Cloud', 'OpenRouter', 'Claude', 'Ollama', 'Local'],
+    note: 'Providers are OpenAI, Atlas Cloud, OpenRouter, Claude, Ollama, and local mode. Atlas Cloud is recommended for non technical users: sign in, no key. Keys are read from the server environment only.',
     providers: PROVIDERS.map((def) => ({
       id: def.id,
       label: def.label,
@@ -144,13 +119,11 @@ export interface ProviderChatInput {
   history?: Array<{ role?: string; content?: string }>;
   system?: string;
 }
-
-// Bring your own key override, sent by the user browser for one request.
-// The server uses it for that request only. It is never stored or logged.
-export interface ProviderOverride {
-  apiKey?: string;
-  model?: string;
-  baseUrl?: string;
+export interface ProviderOverride { apiKey?: string; model?: string; baseUrl?: string }
+export interface AtlasToolDeclaration {
+  name: string;
+  description: string;
+  parameters: Record<string, any>;
 }
 
 export function normalizeProviderId(raw: unknown): ProviderId | null {
@@ -161,15 +134,10 @@ export function normalizeProviderId(raw: unknown): ProviderId | null {
 function overrideKey(def: ProviderDef, override?: ProviderOverride): string {
   return String(override?.apiKey || '').trim().slice(0, 500) || env(def.keyEnv);
 }
-
 function overrideModel(def: ProviderDef, override?: ProviderOverride): string {
   return String(override?.model || '').trim().slice(0, 200) || providerModel(def.id);
 }
-
 function overrideBaseUrl(def: ProviderDef, override?: ProviderOverride): string {
-  // Custom base URLs are allowed only for Ollama on this computer. Cloud
-  // providers always use their official address, so a pasted key can never
-  // be redirected somewhere else.
   if (def.id === 'ollama') {
     const raw = String(override?.baseUrl || '').trim();
     if (raw) {
@@ -178,117 +146,108 @@ function overrideBaseUrl(def: ProviderDef, override?: ProviderOverride): string 
         if (['localhost', '127.0.0.1', '::1'].includes(url.hostname) && ['http:', 'https:'].includes(url.protocol)) {
           return raw.replace(/\/$/, '');
         }
-      } catch { /* fall through to default */ }
+      } catch { /* fall through */ }
       throw new Error('Ollama address must be on this computer, for example http://localhost:11434/v1.');
     }
   }
   return (def.baseUrlEnv ? env(def.baseUrlEnv) : '') || def.defaultBaseUrl;
 }
 
-async function fetchJson(url: string, init: RequestInit, timeoutMs = 60000): Promise<any> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, { ...init, signal: controller.signal });
-    const text = await res.text();
-    let data: any = null;
-    try { data = JSON.parse(text); } catch { data = { raw: text.slice(0, 500) }; }
-    if (!res.ok) {
-      const detail = String(data?.error?.message || data?.message || data?.raw || res.statusText).slice(0, 300);
-      throw new Error(`Provider request failed (${res.status}): ${detail}`);
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function fetchJson(url: string, init: RequestInit, timeoutMs = 35000): Promise<any> {
+  let lastError: any = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, { ...init, signal: controller.signal });
+      const text = await res.text();
+      let data: any = null;
+      try { data = JSON.parse(text); } catch { data = { raw: text.slice(0, 500) }; }
+      if (!res.ok) {
+        const detail = String(data?.error?.message || data?.message || data?.raw || res.statusText).slice(0, 300);
+        const err: any = new Error(`Provider request failed (${res.status}): ${detail}`);
+        err.status = res.status;
+        throw err;
+      }
+      return data;
+    } catch (err: any) {
+      lastError = err?.name === 'AbortError'
+        ? new Error('Provider request timed out. Atlas will fall back and can try again.')
+        : err;
+      const status = Number(lastError?.status || 0);
+      const retryable = status === 0 || [408, 429, 500, 502, 503, 504].includes(status);
+      if (!retryable || attempt === 1) throw lastError;
+      await sleep(450 + Math.floor(Math.random() * 250));
+    } finally {
+      clearTimeout(timer);
     }
-    return data;
-  } catch (err: any) {
-    if (err?.name === 'AbortError') throw new Error('Provider request timed out. Check your connection or local model, then try again.');
-    throw err;
-  } finally {
-    clearTimeout(timer);
   }
+  throw lastError;
 }
 
-// Chat for a chosen provider. Gemini with a server key keeps its existing
-// SDK path in server.ts for tool chaining, vision, and voice synthesis.
-// Gemini with a bring your own key, and every other provider, run here.
-export async function chatWithProvider(id: ProviderId, input: ProviderChatInput, override?: ProviderOverride): Promise<{ reply: string; provider: ProviderId; model: string }> {
+function requireProvider(id: ProviderId, override?: ProviderOverride) {
   const def = providerDef(id);
   if (!def || id === 'local') throw new Error('No AI provider is selected. Atlas is in local mode.');
   const key = overrideKey(def, override);
   if (def.keyEnv && !key) {
-    throw new Error(`${def.label} is selected but no key was provided. Paste your key in Atlas Settings, or add ${def.keyEnv} to your local .env file. Atlas still works in local mode.`);
+    throw new Error(`${def.label} is selected but no key was provided. Use Atlas Cloud, paste your key in Settings, or add ${def.keyEnv} to the server environment. Atlas still works in local mode.`);
   }
-  const model = overrideModel(def, override);
-  const baseUrl = overrideBaseUrl(def, override);
-  const historyForGemini = (input.history || []).slice(-8)
-    .filter((h) => String(h.content || '').trim())
-    .map((h) => ({ role: h.role === 'assistant' ? 'model' : 'user', parts: [{ text: String(h.content) }] }));
+  return { def, key, model: overrideModel(def, override), baseUrl: overrideBaseUrl(def, override).replace(/\/$/, '') };
+}
 
-  if (id === 'gemini') {
-    const data = await fetchJson(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-        body: JSON.stringify({
-          systemInstruction: input.system ? { parts: [{ text: input.system }] } : undefined,
-          contents: [...historyForGemini, { role: 'user', parts: [{ text: input.message }] }],
-          generationConfig: { maxOutputTokens: 1024 },
-        }),
-      },
-    );
-    const reply = (data?.candidates?.[0]?.content?.parts || [])
-      .map((part: any) => part?.text || '').join('\n').trim();
-    if (!reply) throw new Error('Gemini returned an empty reply.');
-    return { reply, provider: id, model };
+function historyMessages(input: ProviderChatInput) {
+  return (input.history || []).slice(-10)
+    .filter((h) => String(h.content || '').trim())
+    .map((h) => ({ role: h.role === 'assistant' ? 'assistant' : 'user', content: String(h.content).slice(0, 2000) }));
+}
+
+function openAiHeaders(def: ProviderDef, key: string) {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (key) headers.Authorization = `Bearer ${key}`;
+  if (def.id === 'openrouter') {
+    headers['HTTP-Referer'] = env('OPENROUTER_SITE_URL') || 'http://localhost:3000';
+    headers['X-Title'] = 'Atlas';
   }
-  const history = (input.history || []).slice(-8)
-    .filter((h) => String(h.content || '').trim())
-    .map((h) => ({ role: h.role === 'assistant' ? 'assistant' : 'user', content: String(h.content) }));
+  return headers;
+}
 
+export async function chatWithProvider(
+  id: ProviderId,
+  input: ProviderChatInput,
+  override?: ProviderOverride,
+): Promise<{ reply: string; provider: ProviderId; model: string }> {
+  const { def, key, model, baseUrl } = requireProvider(id, override);
+  const history = historyMessages(input);
   if (def.kind === 'anthropic') {
-    const data = await fetchJson(`${baseUrl.replace(/\/$/, '')}/messages`, {
+    const data = await fetchJson(`${baseUrl}/messages`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': key,
-        'anthropic-version': '2023-06-01',
-      },
-      body: JSON.stringify({
-        model,
-        max_tokens: 1024,
-        system: input.system || '',
-        messages: [...history, { role: 'user', content: input.message }],
-      }),
+      headers: { 'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({ model, max_tokens: 1024, system: input.system || '', messages: [...history, { role: 'user', content: input.message }] }),
     });
     const reply = Array.isArray(data?.content)
       ? data.content.filter((part: any) => part?.type === 'text').map((part: any) => part.text).join('\n').trim()
       : '';
-    if (!reply) throw new Error('Anthropic returned an empty reply.');
+    if (!reply) throw new Error('Claude returned an empty reply.');
     return { reply, provider: id, model };
   }
-
-  // OpenAI, OpenRouter, Groq, and Ollama all speak the OpenAI chat format.
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (key) headers.Authorization = `Bearer ${key}`;
-  if (id === 'openrouter') {
-    headers['HTTP-Referer'] = env('OPENROUTER_SITE_URL') || 'http://localhost:3000';
-    headers['X-Title'] = 'Atlas';
-  }
-  const messages = [
-    ...(input.system ? [{ role: 'system', content: input.system }] : []),
-    ...history,
-    { role: 'user', content: input.message },
-  ];
   let data: any;
   try {
-    data = await fetchJson(`${baseUrl.replace(/\/$/, '')}/chat/completions`, {
+    data = await fetchJson(`${baseUrl}/chat/completions`, {
       method: 'POST',
-      headers,
-      body: JSON.stringify({ model, messages, max_tokens: 1024 }),
+      headers: openAiHeaders(def, key),
+      body: JSON.stringify({
+        model, max_tokens: 1024,
+        messages: [
+          ...(input.system ? [{ role: 'system', content: input.system }] : []),
+          ...history,
+          { role: 'user', content: input.message },
+        ],
+      }),
     });
   } catch (err: any) {
-    if (id === 'ollama') {
-      throw new Error(`Could not reach Ollama at ${baseUrl}. Is Ollama running, and have you pulled the model? Try: ollama pull ${model}. Detail: ${String(err?.message || err).slice(0, 200)}`);
-    }
+    if (id === 'ollama') throw new Error(`Could not reach Ollama at ${baseUrl}. Is Ollama running, and have you pulled the model? Try: ollama pull ${model}. Detail: ${String(err?.message || err).slice(0, 200)}`);
     throw err;
   }
   const reply = String(data?.choices?.[0]?.message?.content || '').trim();
@@ -296,42 +255,109 @@ export async function chatWithProvider(id: ProviderId, input: ProviderChatInput,
   return { reply, provider: id, model };
 }
 
+// Tool calling for OpenAI, OpenRouter, Ollama, and Claude. The execute
+// callback owns permissions and approval gates. If it returns a result
+// with status awaiting_approval, the loop stops and returns at once.
+export async function chatWithTools(
+  id: ProviderId,
+  input: ProviderChatInput,
+  tools: AtlasToolDeclaration[],
+  execute: (name: string, args: Record<string, any>) => Promise<any>,
+  override?: ProviderOverride,
+): Promise<{ reply: string; provider: ProviderId; model: string; toolCalls: any[]; pendingConfirmations: any[]; chainedSteps: number }> {
+  const { def, key, model, baseUrl } = requireProvider(id, override);
+  const history = historyMessages(input);
+  const toolCalls: any[] = [];
+  const pendingConfirmations: any[] = [];
+  let chainedSteps = 0;
 
-// Test a key with one tiny request. The key is used for this request only.
-export async function testProvider(id: ProviderId, override?: ProviderOverride): Promise<{ ok: boolean; provider: ProviderId; model: string; message: string }> {
+  const runTool = async (name: string, args: Record<string, any>) => {
+    chainedSteps += 1;
+    const result = await execute(name, args || {});
+    toolCalls.push({ name, args: args || {}, result, step: chainedSteps });
+    if (result?.status === 'awaiting_approval' && result.confirmation) pendingConfirmations.push(result.confirmation);
+    return result;
+  };
+
+  if (def.kind === 'anthropic') {
+    const messages: any[] = [...history, { role: 'user', content: input.message }];
+    for (let turn = 0; turn < 5; turn++) {
+      const data = await fetchJson(`${baseUrl}/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
+        body: JSON.stringify({
+          model, max_tokens: 1024, system: input.system || '', messages,
+          tools: tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters })),
+        }),
+      });
+      const blocks = Array.isArray(data?.content) ? data.content : [];
+      const calls = blocks.filter((b: any) => b.type === 'tool_use');
+      if (!calls.length) {
+        const reply = blocks.filter((b: any) => b.type === 'text').map((b: any) => b.text).join('\n').trim();
+        return { reply: reply || 'Done.', provider: id, model, toolCalls, pendingConfirmations, chainedSteps };
+      }
+      messages.push({ role: 'assistant', content: blocks });
+      const results: any[] = [];
+      for (const call of calls) {
+        const result = await runTool(call.name, call.input || {});
+        results.push({ type: 'tool_result', tool_use_id: call.id, content: JSON.stringify(result).slice(0, 6000) });
+        if (pendingConfirmations.length) {
+          return { reply: 'Holding that action for your approval. Please review and approve or deny.', provider: id, model, toolCalls, pendingConfirmations, chainedSteps };
+        }
+      }
+      messages.push({ role: 'user', content: results });
+    }
+    return { reply: 'I ran the tools and reached the step limit. Ask me to continue and I will pick up from there.', provider: id, model, toolCalls, pendingConfirmations, chainedSteps };
+  }
+
+  const messages: any[] = [
+    ...(input.system ? [{ role: 'system', content: input.system }] : []),
+    ...history,
+    { role: 'user', content: input.message },
+  ];
+  for (let turn = 0; turn < 5; turn++) {
+    const data = await fetchJson(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: openAiHeaders(def, key),
+      body: JSON.stringify({
+        model, max_tokens: 1024, messages,
+        tools: tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } })),
+        tool_choice: 'auto',
+      }),
+    });
+    const message = data?.choices?.[0]?.message || {};
+    const calls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+    if (!calls.length) {
+      return { reply: String(message.content || '').trim() || 'Done.', provider: id, model, toolCalls, pendingConfirmations, chainedSteps };
+    }
+    messages.push(message);
+    for (const call of calls) {
+      let args: Record<string, any> = {};
+      try { args = JSON.parse(call.function?.arguments || '{}'); } catch { args = {}; }
+      const result = await runTool(String(call.function?.name || ''), args);
+      messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result).slice(0, 6000) });
+      if (pendingConfirmations.length) {
+        return { reply: 'Holding that action for your approval. Please review and approve or deny.', provider: id, model, toolCalls, pendingConfirmations, chainedSteps };
+      }
+    }
+  }
+  return { reply: 'I ran the tools and reached the step limit. Ask me to continue and I will pick up from there.', provider: id, model, toolCalls, pendingConfirmations, chainedSteps };
+}
+
+export async function testProvider(id: ProviderId, override?: ProviderOverride) {
   const def = providerDef(id);
   if (!def || id === 'local') {
-    return { ok: true, provider: 'local', model: 'local-mode', message: 'Local mode works with no key. Voice uses your browser speech.' };
+    return { ok: true, provider: 'local' as ProviderId, model: 'local-mode', message: 'Local mode works with no key. Voice uses your browser speech.' };
   }
-  const out = await chatWithProvider(id, {
-    message: 'Reply with exactly: OK',
-    system: 'You are Atlas. Follow the instruction exactly.',
-  }, override);
-  return {
-    ok: true,
-    provider: id,
-    model: out.model,
-    message: `${def.label} key works, model ${out.model}. Save locally to use it. Your key stays in your browser.`,
-  };
+  const out = await chatWithProvider(id, { message: 'Reply with exactly: OK', system: 'You are Atlas. Follow the instruction exactly.' }, override);
+  return { ok: true, provider: id, model: out.model, message: `${def.label} key works, model ${out.model}. Save locally to use it. Your key stays in your browser.` };
 }
 
-// Screen vision through any configured provider, not only Gemini.
-// Vision capable defaults can be changed with ATLAS_VISION_MODEL or a
-// provider specific vision model environment variable. If the chosen
-// model cannot see images, Atlas reports that honestly and the caller
-// falls back to local capture confirmation.
-export interface VisionInput {
-  imageBase64: string;
-  mimeType: string;
-  prompt: string;
-}
-
+export interface VisionInput { imageBase64: string; mimeType: string; prompt: string }
 const VISION_DEFAULTS: Record<string, string> = {
-  gemini: 'gemini-2.5-flash',
   openai: 'gpt-4o-mini',
   anthropic: 'claude-3-5-sonnet-latest',
   openrouter: 'openai/gpt-4o-mini',
-  groq: 'meta-llama/llama-4-scout-17b-16e-instruct',
   ollama: 'llava',
 };
 
@@ -346,41 +372,15 @@ export async function analyzeImageWithProvider(
   input: VisionInput,
   override?: ProviderOverride,
 ): Promise<{ analysis: string; provider: ProviderId; model: string }> {
-  const def = providerDef(id);
-  if (!def || id === 'local') throw new Error('No vision provider is configured. Atlas can still confirm capture locally.');
-  const key = overrideKey(def, override);
-  if (def.keyEnv && !key) throw new Error(`${def.label} vision needs a key in Settings or the server environment.`);
+  const { def, key, baseUrl } = requireProvider(id, override);
   const model = String(override?.model || '').trim().slice(0, 200) || visionModel(id);
-  const baseUrl = overrideBaseUrl(def, override);
   const cleanBase64 = input.imageBase64.replace(/^data:image\/\w+;base64,/, '');
-
-  if (id === 'gemini') {
-    const data = await fetchJson(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [
-            { inlineData: { mimeType: input.mimeType, data: cleanBase64 } },
-            { text: input.prompt },
-          ] }],
-          generationConfig: { maxOutputTokens: 700 },
-        }),
-      },
-    );
-    const analysis = (data?.candidates?.[0]?.content?.parts || []).map((part: any) => part?.text || '').join('\n').trim();
-    if (!analysis) throw new Error('Gemini vision returned an empty analysis.');
-    return { analysis, provider: id, model };
-  }
-
   if (def.kind === 'anthropic') {
-    const data = await fetchJson(`${baseUrl.replace(/\/$/, '')}/messages`, {
+    const data = await fetchJson(`${baseUrl}/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
       body: JSON.stringify({
-        model,
-        max_tokens: 700,
+        model, max_tokens: 700,
         messages: [{ role: 'user', content: [
           { type: 'image', source: { type: 'base64', media_type: input.mimeType, data: cleanBase64 } },
           { type: 'text', text: input.prompt },
@@ -390,23 +390,14 @@ export async function analyzeImageWithProvider(
     const analysis = Array.isArray(data?.content)
       ? data.content.filter((part: any) => part?.type === 'text').map((part: any) => part.text).join('\n').trim()
       : '';
-    if (!analysis) throw new Error('Anthropic vision returned an empty analysis.');
+    if (!analysis) throw new Error('Claude vision returned an empty analysis.');
     return { analysis, provider: id, model };
   }
-
-  // OpenAI, OpenRouter, Groq, and Ollama use the OpenAI image format.
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (key) headers.Authorization = `Bearer ${key}`;
-  if (id === 'openrouter') {
-    headers['HTTP-Referer'] = env('OPENROUTER_SITE_URL') || 'http://localhost:3000';
-    headers['X-Title'] = 'Atlas';
-  }
-  const data = await fetchJson(`${baseUrl.replace(/\/$/, '')}/chat/completions`, {
+  const data = await fetchJson(`${baseUrl}/chat/completions`, {
     method: 'POST',
-    headers,
+    headers: openAiHeaders(def, key),
     body: JSON.stringify({
-      model,
-      max_tokens: 700,
+      model, max_tokens: 700,
       messages: [{ role: 'user', content: [
         { type: 'text', text: input.prompt },
         { type: 'image_url', image_url: { url: `data:${input.mimeType};base64,${cleanBase64}` } },
