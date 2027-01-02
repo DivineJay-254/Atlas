@@ -97,7 +97,11 @@ Atlas, users see an unverified app warning and a user cap applies.
    latest email, show next events, create a draft only after
    approval, show that sending stays in Gmail, then disconnect.
 5. Submit for verification before a wide public launch. Keep test
-   users working while review runs.
+   users working while review runs. Full checklist, paste ready
+   scope justifications, and demo video script:
+   [GOOGLE_VERIFICATION.md](GOOGLE_VERIFICATION.md). Privacy and
+   terms pages ship in `public/privacy.html` and
+   `public/terms.html`.
 
 ## 4. Installer signing
 

@@ -16,9 +16,9 @@ Microsoft Outlook and Calendar remain a setup scaffold for now.
 3. Create an OAuth client of type Web application.
 4. Add this exact authorized redirect URI:
 
-   `https://atlas-blue-nine-21.vercel.app/api/connections/google/callback`
+   `https://atlas-divinejay.pages.dev/api/connections/google/callback`
 
-5. In Vercel project settings, for Production, set:
+5. In Cloudflare Pages project `atlas-divinejay`, Settings, Variables and Secrets, Production, set:
 
    - `GOOGLE_OAUTH_CLIENT_ID`
    - `GOOGLE_OAUTH_CLIENT_SECRET`
@@ -61,6 +61,9 @@ All endpoints except the callback need the Atlas sign in token.
   `to`, `subject`, and `body`. Draft only. Nothing is sent.
 - `GET /api/connections/google/calendar?maxResults=20`
 
-Everything runs inside the single Vercel function through
-`api/[...path].js` and `api/_router.js`, so the Hobby function limit
-still holds.
+Everything runs through the shared router in `api/_router.js`, served
+by the Cloudflare Pages Function in `functions/api/[[path]].js`.
+Google verification prep, scope justifications, and the demo video
+script are in [GOOGLE_VERIFICATION.md](GOOGLE_VERIFICATION.md).
+Public privacy and terms pages live at `/privacy.html` and
+`/terms.html` on the production domain.
