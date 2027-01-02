@@ -59,6 +59,7 @@ import { useVoiceEngine } from './hooks/useVoiceEngine';
 import { loadVoices, naturalProsody, pickNaturalVoice, speechChunks } from './services/naturalSpeech';
 import { loadVoicePreference, parseVoiceGenderCommand, saveVoicePreference, setVoiceAccountScope, setVoiceGender, speakWithKokoro, type VoicePreference } from './services/kokoroVoice';
 import { startVoiceDucking, type VoiceDuckingHandle } from './services/voiceDucking';
+import { extractCompleteSentences, streamChat } from './services/streamingChat';
 import { useBridgeSocket } from './hooks/useBridgeSocket';
 import {
   authService,
@@ -414,6 +415,11 @@ export default function App() {
   isAudioMutedRef.current = isAudioMuted;
   const voiceDuckingRef = useRef<VoiceDuckingHandle | null>(null);
   const duckingVolumeRef = useRef(1);
+  const speechQueueRef = useRef<Array<{ id: string; text: string; token: number }>>([]);
+  const speechQueueRunningRef = useRef(false);
+  const speechStreamOpenRef = useRef(false);
+  const currentSpokenTextRef = useRef('');
+  const chatAbortRef = useRef<AbortController | null>(null);
 
   const bridgeModeLabel = useMemo(() => getBridgeModeLabel(), []);
   const activeConfirmation = pendingConfirmQueue[0] || null;
@@ -535,6 +541,11 @@ export default function App() {
 
   // Full-duplex Barge-In Interruption
   const handleBargeIn = useCallback(() => {
+    chatAbortRef.current?.abort();
+    chatAbortRef.current = null;
+    speechQueueRef.current = [];
+    speechStreamOpenRef.current = false;
+    currentSpokenTextRef.current = '';
     voiceDuckingRef.current?.stop();
     voiceDuckingRef.current = null;
     duckingVolumeRef.current = 1;
@@ -605,58 +616,52 @@ export default function App() {
   }, []);
 
   const fallbackWebSpeech = useCallback(
-    (msgId: string, text: string) => {
-      if (!('speechSynthesis' in window)) {
-        setPlayingAudioId(null);
-        setStatus('IDLE');
+    (msgId: string, text: string, token: number): Promise<void> => new Promise((resolve) => {
+      if (!('speechSynthesis' in window) || speechTokenRef.current !== token) {
+        resolve();
         return;
       }
-
-      if (speechStartTimerRef.current) {
-        clearTimeout(speechStartTimerRef.current);
-        speechStartTimerRef.current = null;
-      }
-      if (speechSafetyTimerRef.current) {
-        clearTimeout(speechSafetyTimerRef.current);
-        speechSafetyTimerRef.current = null;
-      }
-
-      const chunks = speechChunks(text);
+      const chunks = speechChunks(text, 150);
       if (!chunks.length) {
-        setPlayingAudioId(null);
-        setStatus('IDLE');
+        resolve();
         return;
       }
       const synth = window.speechSynthesis;
       const needsCancel = synth.speaking || synth.pending;
       if (needsCancel) synth.cancel();
-
       const startSpeaking = async () => {
-        speechStartTimerRef.current = null;
-        if (isAudioMutedRef.current) {
-          setPlayingAudioId(null);
-          setStatus('IDLE');
+        if (speechTokenRef.current !== token || isAudioMutedRef.current) {
+          resolve();
           return;
         }
         synth.resume();
-        const voices = await loadVoices();
+        const voices = await loadVoices(700);
+        if (speechTokenRef.current !== token) {
+          resolve();
+          return;
+        }
         const lang = document.documentElement.lang || 'en';
         const voice = pickNaturalVoice(voices, lang.startsWith('sw') ? 'sw' : 'en');
         setPlayingAudioId(msgId);
         setStatus('SPEAKING');
-        beginVoiceDucking('browser', speechTokenRef.current);
-        const finalize = () => {
-          endVoiceDucking();
+        beginVoiceDucking('browser', token);
+        let index = 0;
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
           if (speechSafetyTimerRef.current) clearTimeout(speechSafetyTimerRef.current);
           speechSafetyTimerRef.current = null;
           speechUtteranceRef.current = null;
-          setPlayingAudioId(null);
-          setStatus('IDLE');
+          resolve();
         };
-        speechSafetyTimerRef.current = setTimeout(finalize, 45_000);
-        let index = 0;
+        speechSafetyTimerRef.current = setTimeout(finish, 30000);
         const speakNext = () => {
-          if (isAudioMutedRef.current || index >= chunks.length) return finalize();
+          if (speechTokenRef.current !== token || isAudioMutedRef.current || index >= chunks.length) {
+            finish();
+            return;
+          }
+          currentSpokenTextRef.current = chunks[index];
           const utterance = new SpeechSynthesisUtterance(chunks[index]);
           speechUtteranceRef.current = utterance;
           if (voice) { utterance.voice = voice; utterance.lang = voice.lang; }
@@ -666,52 +671,30 @@ export default function App() {
           utterance.volume = duckingVolumeRef.current;
           utterance.onend = () => {
             index += 1;
-            if (index >= chunks.length) return finalize();
-            setTimeout(speakNext, prosody.pauseAfterMs);
+            if (index >= chunks.length) finish();
+            else setTimeout(speakNext, Math.min(prosody.pauseAfterMs, 140));
           };
           utterance.onerror = (ev) => {
             if (ev.error === 'not-allowed') pendingAutoSpeakRef.current = { id: msgId, text };
-            finalize();
+            finish();
           };
           synth.speak(utterance);
         };
         speakNext();
       };
-
-      // Chrome can silently drop speak() if called on the exact same tick as cancel()
-      if (needsCancel) {
-        speechStartTimerRef.current = setTimeout(() => void startSpeaking(), 50);
-      } else {
-        void startSpeaking();
-      }
-    },
-    [beginVoiceDucking, endVoiceDucking]
+      // Chrome can silently drop speak() on the same tick as cancel().
+      if (needsCancel) setTimeout(() => void startSpeaking(), 35);
+      else void startSpeaking();
+    }),
+    [beginVoiceDucking]
   );
 
-  const playSpeech = useCallback(
-    async (msgId: string, text: string) => {
-      if (isAudioMutedRef.current) return;
-
-      if (speechStartTimerRef.current) {
-        clearTimeout(speechStartTimerRef.current);
-        speechStartTimerRef.current = null;
-      }
-      if (speechSafetyTimerRef.current) {
-        clearTimeout(speechSafetyTimerRef.current);
-        speechSafetyTimerRef.current = null;
-      }
-      if (currentAudioRef.current) {
-        currentAudioRef.current.pause();
-        currentAudioRef.current = null;
-      }
-      speechUtteranceRef.current = null;
-      if ('speechSynthesis' in window && (window.speechSynthesis.speaking || window.speechSynthesis.pending)) {
-        window.speechSynthesis.cancel();
-      }
-
+  const speakChunkNow = useCallback(
+    async (msgId: string, text: string, token: number): Promise<void> => {
+      if (isAudioMutedRef.current || speechTokenRef.current !== token) return;
+      currentSpokenTextRef.current = text;
       setPlayingAudioId(msgId);
       setStatus('SPEAKING');
-      const token = ++speechTokenRef.current;
       beginVoiceDucking('audio', token);
       const voicePref = loadVoicePreference();
       const lang = document.documentElement.lang || 'en';
@@ -722,15 +705,8 @@ export default function App() {
         });
         if (speechTokenRef.current !== token) return;
         currentAudioRef.current = null;
-        if (spoke) {
-          endVoiceDucking();
-          setPlayingAudioId(null);
-          setStatus('IDLE');
-          return;
-        }
-        // Kokoro failed, fall through to provider and browser voice.
+        if (spoke) return;
       }
-
       try {
         const res = await fetch('/api/tts/speak', {
           method: 'POST',
@@ -744,52 +720,97 @@ export default function App() {
             })(),
           }),
         });
-
         const contentType = (res.headers.get('content-type') || '').toLowerCase();
-        if (res.ok && contentType.includes('audio')) {
+        if (res.ok && contentType.includes('audio') && speechTokenRef.current === token) {
           const audioBlob = await res.blob();
           const audioUrl = URL.createObjectURL(audioBlob);
           const audio = new Audio(audioUrl);
           audio.volume = duckingVolumeRef.current;
           currentAudioRef.current = audio;
-
-          audio.onended = () => {
-            if (currentAudioRef.current === audio) {
-              currentAudioRef.current = null;
-            }
-            endVoiceDucking();
-            setPlayingAudioId(null);
-            setStatus('IDLE');
-            URL.revokeObjectURL(audioUrl);
-          };
-
-          audio.onerror = () => {
-            URL.revokeObjectURL(audioUrl);
-            fallbackWebSpeech(msgId, text);
-          };
-
-          try {
-            await audio.play();
-            return;
-          } catch (playErr: any) {
-            URL.revokeObjectURL(audioUrl);
-            currentAudioRef.current = null;
-            if (playErr?.name === 'NotAllowedError') {
-              pendingAutoSpeakRef.current = { id: msgId, text };
-              endVoiceDucking();
-              setPlayingAudioId(null);
-              setStatus('IDLE');
-              return;
-            }
-          }
+          await new Promise<void>((resolve) => {
+            audio.onended = () => resolve();
+            audio.onerror = () => resolve();
+            audio.play().catch((playErr: any) => {
+              if (playErr?.name === 'NotAllowedError') pendingAutoSpeakRef.current = { id: msgId, text };
+              resolve();
+            });
+          });
+          URL.revokeObjectURL(audioUrl);
+          if (currentAudioRef.current === audio) currentAudioRef.current = null;
+          return;
         }
-      } catch {
-        // Fallback to browser TTS
-      }
-
-      fallbackWebSpeech(msgId, text);
+      } catch { /* browser voice fallback below */ }
+      if (speechTokenRef.current === token) await fallbackWebSpeech(msgId, text, token);
     },
-    [beginVoiceDucking, endVoiceDucking, fallbackWebSpeech, userFirstName]
+    [beginVoiceDucking, fallbackWebSpeech, userFirstName]
+  );
+
+  const runSpeechQueue = useCallback(async () => {
+    if (speechQueueRunningRef.current) return;
+    speechQueueRunningRef.current = true;
+    try {
+      while (speechQueueRef.current.length) {
+        const next = speechQueueRef.current.shift()!;
+        if (speechTokenRef.current !== next.token) continue;
+        await speakChunkNow(next.id, next.text, next.token);
+      }
+    } finally {
+      speechQueueRunningRef.current = false;
+      if (!speechQueueRef.current.length && !speechStreamOpenRef.current) {
+        endVoiceDucking();
+        currentSpokenTextRef.current = '';
+        setPlayingAudioId(null);
+        setStatus((current) => current === 'SPEAKING' ? 'IDLE' : current);
+      } else if (speechQueueRef.current.length) {
+        void runSpeechQueue();
+      }
+    }
+  }, [endVoiceDucking, speakChunkNow]);
+
+  const beginSpeechSession = useCallback((msgId: string) => {
+    const token = ++speechTokenRef.current;
+    speechQueueRef.current = [];
+    speechStreamOpenRef.current = true;
+    currentSpokenTextRef.current = '';
+    if (currentAudioRef.current) {
+      currentAudioRef.current.pause();
+      currentAudioRef.current = null;
+    }
+    if ('speechSynthesis' in window && (window.speechSynthesis.speaking || window.speechSynthesis.pending)) {
+      window.speechSynthesis.cancel();
+    }
+    setPlayingAudioId(msgId);
+    setStatus('SPEAKING');
+    return token;
+  }, []);
+
+  const enqueueSpeech = useCallback((msgId: string, text: string, token: number) => {
+    if (isAudioMutedRef.current || speechTokenRef.current !== token) return;
+    for (const chunk of speechChunks(text, 150)) {
+      speechQueueRef.current.push({ id: msgId, text: chunk, token });
+    }
+    void runSpeechQueue();
+  }, [runSpeechQueue]);
+
+  const finishSpeechSession = useCallback((token: number) => {
+    if (speechTokenRef.current !== token) return;
+    speechStreamOpenRef.current = false;
+    if (!speechQueueRef.current.length && !speechQueueRunningRef.current) {
+      endVoiceDucking();
+      currentSpokenTextRef.current = '';
+      setPlayingAudioId(null);
+      setStatus((current) => current === 'SPEAKING' ? 'IDLE' : current);
+    }
+  }, [endVoiceDucking]);
+
+  const playSpeech = useCallback(
+    async (msgId: string, text: string) => {
+      if (isAudioMutedRef.current) return;
+      const token = beginSpeechSession(msgId);
+      enqueueSpeech(msgId, text, token);
+      finishSpeechSession(token);
+    },
+    [beginSpeechSession, enqueueSpeech, finishSpeechSession]
   );
 
   useEffect(() => {
@@ -1668,43 +1689,52 @@ export default function App() {
       activeFrame = isScreenSharing ? captureFrameFromVideo() : latestSnapshotPreview;
     }
 
+    const assistantMsgId = `asst-${Date.now()}`;
+    let speechToken: number | null = null;
+    let sentenceBuffer = '';
+    let streamedAny = false;
     try {
-      const history = messages.slice(-12).map((m) => ({ role: m.role, content: m.content }));
-      const res = await safeFetchJson<any>('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: outgoingCommand,
-          originalMessage: text,
-          history,
-          context: { summary: context.summary, lastIntent: understood.intent, lastUserGoal: context.lastUserGoal },
-          deviceCoords,
-          userFirstName,
-          authToken: authTokenRef.current,
-          atlasModel,
-          screenFrame: activeFrame,
-          permissions,
-          safeMode,
-          providerSettings: (() => {
-            const req = providerRequestSettings(providerSettingsRef.current);
-            return req ? { ...req, authToken: authTokenRef.current } : undefined;
-          })(),
-        }),
+      const history = messages.slice(-8).map((m) => ({ role: m.role, content: String(m.content || '').slice(0, 900) }));
+      setMessages((prev) => [...prev, {
+        id: assistantMsgId, role: 'assistant', content: '',
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        modelUsed: 'Thinking',
+      }]);
+      const abort = new AbortController();
+      chatAbortRef.current = abort;
+      const streamed = await streamChat({
+        message: outgoingCommand,
+        originalMessage: text,
+        history,
+        context: { summary: context.summary, lastIntent: understood.intent, lastUserGoal: context.lastUserGoal },
+        deviceCoords,
+        userFirstName,
+        authToken: authTokenRef.current,
+        atlasModel,
+        screenFrame: activeFrame,
+        permissions,
+        safeMode,
+        providerSettings: (() => {
+          const req = providerRequestSettings(providerSettingsRef.current);
+          return req ? { ...req, authToken: authTokenRef.current } : undefined;
+        })(),
       }, {
-        timeoutMs: 70000,
-        retries: 2,
-        onRetry: (attempt) => setWorkingStatus({
-          label: 'Trying again',
-          detail: `That step hit a snag. Retry ${attempt} of 2, with your context kept.`,
-          startedAt: Date.now(),
-        }),
-      });
+        onDelta: (delta, replySoFar) => {
+          streamedAny = true;
+          setWorkingStatus(null);
+          setMessages((prev) => prev.map((m) => m.id === assistantMsgId ? { ...m, content: replySoFar, modelUsed: 'Atlas' } : m));
+          if (isAudioMutedRef.current) return;
+          if (speechToken === null) speechToken = beginSpeechSession(assistantMsgId);
+          sentenceBuffer += delta;
+          const extracted = extractCompleteSentences(sentenceBuffer);
+          sentenceBuffer = extracted.rest;
+          for (const sentence of extracted.sentences) enqueueSpeech(assistantMsgId, sentence, speechToken);
+        },
+      }, { signal: abort.signal, timeoutMs: 45000 });
+      if (chatAbortRef.current === abort) chatAbortRef.current = null;
 
-      if (!res.ok || !res.data) throw new Error(res.error || 'Atlas could not finish that step.');
-
-      const data = res.data;
-      let replyText = data?.reply || `Done.`;
-      if (res.recovered) replyText += ' I recovered after a retry, so nothing was lost.';
+      const data = streamed.data;
+      let replyText = data?.reply || streamed.reply || `Done.`;
       if (['vercel', 'cloudflare'].includes(data?.mode) && /(system|briefing)/i.test(text)) {
         replyText += ` Browser info: ${browserInfo.cores ?? 'unknown'} cores, device memory estimate ${browserInfo.deviceMemoryGb ?? 'unknown'} GB, battery ${browserInfo.batteryPercent ?? 'unknown'} percent${browserInfo.charging ? ', charging' : ''}, ${browserInfo.online ? 'online' : 'offline'}${browserInfo.connection ? `, connection ${browserInfo.connection}` : ''}.`;
       }
@@ -1713,17 +1743,31 @@ export default function App() {
         else { setFocusEndsAt(null); setFocusRemaining(0); }
       }
 
-      const assistantMsg: Message = {
-        id: `asst-${Date.now()}`, role: 'assistant', content: replyText,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        toolCalls: data?.toolCalls || [], chainedSteps: data?.chainedSteps || 0,
+      setMessages((prev) => prev.map((m) => m.id === assistantMsgId ? {
+        ...m,
+        content: replyText,
+        toolCalls: data?.toolCalls || [],
+        chainedSteps: data?.chainedSteps || 0,
         modelUsed: data?.modelUsed || 'local-mode',
-      };
-      setMessages((prev) => [...prev, assistantMsg]);
+      } : m));
       setWorkingStatus(null);
       if (!data?.pendingConfirmations?.length) showGesture('celebrate', 1600);
-      if (!isAudioMutedRef.current) playSpeech(assistantMsg.id, replyText);
-      else setStatus('IDLE');
+      if (!isAudioMutedRef.current) {
+        if (speechToken === null) {
+          playSpeech(assistantMsgId, replyText);
+        } else {
+          const flushed = extractCompleteSentences(sentenceBuffer, true);
+          sentenceBuffer = '';
+          for (const sentence of flushed.sentences) enqueueSpeech(assistantMsgId, sentence, speechToken);
+          // Browser info appended above was not streamed, so speak it too.
+          if (replyText.length > streamed.reply.length && streamedAny) {
+            enqueueSpeech(assistantMsgId, replyText.slice(streamed.reply.length), speechToken);
+          }
+          finishSpeechSession(speechToken);
+        }
+      } else {
+        setStatus('IDLE');
+      }
 
       if (Array.isArray(data?.pendingConfirmations) && data.pendingConfirmations.length > 0) {
         setPendingConfirmQueue((prev) => [...prev, ...data.pendingConfirmations]);
@@ -1754,6 +1798,13 @@ export default function App() {
         void fetchMemory();
       }
     } catch (err: any) {
+      if (speechToken !== null) finishSpeechSession(speechToken);
+      setMessages((prev) => prev.filter((m) => !(m.id === assistantMsgId && !String(m.content || '').trim())));
+      if (err?.name === 'AbortError') {
+        setWorkingStatus(null);
+        setStatus('IDLE');
+        return;
+      }
       const error = err?.message || 'Atlas could not finish that step.';
       showGesture('concerned', 2400);
       setLastFailed({ text, error });
