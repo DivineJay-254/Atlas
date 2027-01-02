@@ -1,59 +1,58 @@
-# ATLAS — Cross-Platform Floating AI Co-Pilot
+# Atlas
 
-A compact, always-on-top AI co-pilot for **Windows**, **macOS**, and **Chromebook / Linux** powered by `@google/genai`, Node.js/TypeScript, WebSockets, Document Picture-in-Picture, PWA, and Electron.
+Atlas is a desktop AI assistant you talk to at your computer. Speak to the desktop mic. Atlas listens, does the work, and talks back.
 
----
+## Use Atlas right away
 
-## Key Features
+Download the release for your system and open Atlas. No account, no setup screens, and no API key are needed to start. Atlas opens in local mode with sensible defaults.
 
-- **Compact Floating HUD & Collapsible Drawer**: Sleek ~348px translucent glassmorphism widget with an interactive voice orb, waveform visualizer, quick directive input, and a smooth drawer for conversation feed, dynamic OS hardware controls, custom skills, and settings.
-- **Pop-Out Mini Window (Document Picture-in-Picture)**: Keeps an interactive Atlas orb floating above browser tabs and other desktop apps on Windows, macOS, and Chromebook.
-- **Cross-Platform Local Bridge (`http://127.0.0.1:8765`)**: Consolidated directly inside `server.ts` using `src/services/osControl.ts` — no separate Python agent setup required.
-  - **Windows (`win32`)**: PowerShell / native controls for volume, display brightness, lock/sleep, window focus/snap, app launch allowlist, and Downloads/Desktop/Documents organization.
-  - **macOS (`darwin`)**: AppleScript (`osascript`), `pmset`, and `open -a` for volume, lock/sleep, window activation, app launch, and file organization.
-  - **Chromebook / Linux (`linux` / ChromeOS)**: Automatically hides unsupported hardware sliders and preserves `~/Downloads` organization, browser actions, telemetry, email confirmation gate, and cloud workflows.
-- **Security Controls**:
-  - `Origin` allowlist + cryptographic session token (`ATLAS_BRIDGE_TOKEN`) enforced on HTTP & WebSocket endpoints on port `8765`.
-  - Configurable **Security PIN Gate** protecting outbound emails, mutating terminal commands, and file modifications.
-  - Full-duplex `"Atlas"` wake-word voice engine with `"shut up"` / `"mic on"` mute control and pitch-based (`Sir` / `Madam`) detection.
+Tap the mic button or press Alt plus Space, then speak. Tap again to stop. You can also type. Turn on Wake only if you want hands free wake word listening.
 
----
+Optional later: add a Gemini API key for full AI answers, or sign in for cloud sync. Neither blocks first use.
 
-## Quick Start (Windows, macOS & Linux/Chromebook)
+## Run from source
 
-### 1. Prerequisites
-- **Node.js 20+** and **npm** (or **bun**)
-- Copy `.env.example` to `.env` (or `atlas_memory.example.json` to `atlas_memory.json` if customizing defaults) and set `GEMINI_API_KEY`.
+You need Node.js 20 or newer.
 
-### 2. Run the Floating HUD + Consolidated Local Bridge
 ```bash
 npm install
 npm run dev
 ```
-This starts:
-- **Floating HUD Web App & API**: `http://localhost:3000`
-- **Authenticated Local OS Bridge (HTTP + WebSocket)**: `http://127.0.0.1:8765`
 
-### 3. Always-On-Top Modes
+Open http://localhost:3000. Atlas is usable immediately in local mode.
 
-#### Chromebook (PWA + Document Picture-in-Picture)
-1. Open `http://localhost:3000` in Chrome on ChromeOS.
-2. Click **Install App** in the Atlas header (or Chrome's address bar install icon) to install Atlas as a standalone Chromebook app.
-3. Click the **Pop-Out Mini Window (PiP)** button to keep the floating Atlas orb pinned above Chrome tabs and Android/Linux apps.
+Desktop app:
 
-#### Windows & macOS (Frameless Transparent Electron Window)
-Install Electron locally once (`npm install -D electron`) and launch:
 ```bash
-npm run electron
+npm run start:desktop
 ```
-Atlas opens as a frameless, transparent, always-on-top floating overlay. Press **`Alt+Shift+A`** anytime to toggle visibility.
 
----
+Press Alt plus Shift plus A to show or hide Atlas. Press Alt plus Space for push to talk.
 
-## Production Build & Typecheck
+## Optional settings
+
+Copy `.env.example` to `.env` only if you want optional features.
+
+```bash
+GEMINI_API_KEY=your_key_here
+```
+
+Never commit `.env` or real keys. If a key was ever committed, rotate it in the provider console. Removing it from the current files does not remove it from Git history.
+
+## Build and package
 
 ```bash
 npm run lint
 npm run build
-NODE_ENV=production npm start
+npm run package
 ```
+
+`npm run package` creates an unpacked desktop build in `release/`. `npm run dist` creates an installer for your current system.
+
+## What Atlas does
+
+- Voice in and voice out at the desktop, with push to talk and optional wake word.
+- File organization, app launching, system controls, and code help.
+- Market analysis help. You approve every trade. Atlas does not place trades for you.
+- Safe mode approvals before risky actions.
+- Local first use. Cloud sign in and AI keys are optional.

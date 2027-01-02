@@ -2815,7 +2815,7 @@ async function synthesizeSpeechHandler(req: Request, res: Response) {
 
   if (!apiKey || !ttsAi) {
     return res.status(503).json({
-      error: 'GEMINI_API_KEY is not configured; use browser speech synthesis fallback',
+      error: 'Local voice mode. Use browser speech synthesis.',
     });
   }
 
@@ -2978,9 +2978,15 @@ app.post('/api/chat', async (req: Request, res: Response) => {
   saveMemory(memoryState);
 
   if (!aiClient || !apiKey) {
-    return res.status(503).json({
-      error: 'GEMINI_API_KEY is not configured. Please check your secret configuration in Settings > Secrets.',
-    });
+    const lower = message.trim().toLowerCase();
+    let reply = `Atlas local mode is ready, ${titleCap}. Voice, typing, system controls and local tools work now. Add GEMINI_API_KEY in Settings when you want full AI answers. Try asking for the time, system status, or help.`;
+    if (lower.includes('time')) reply = `The time is ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}, ${titleCap}.`;
+    else if (lower.includes('date') || lower.includes('today')) reply = `Today is ${new Date().toLocaleDateString([], { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}, ${titleCap}.`;
+    else if (lower.includes('help') || lower.includes('what can you do')) reply = `I can listen and talk back, organize files, open apps, check system status, and help with code and market analysis when an AI key is added. Tap the mic or press Alt plus Space to speak.`;
+    else if (lower.includes('hello') || lower.includes('hi')) reply = `Hello, ${titleCap}. Atlas is ready. Speak or type a command.`;
+    memoryState.directives.push({ id: `dir-a-${Date.now()}`, role: 'assistant', content: reply, timestamp: nowTime, commanderTitle: titleCap, tools: [] });
+    saveMemory(memoryState);
+    return res.json({ reply, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true });
   }
 
   const selectedModel =
