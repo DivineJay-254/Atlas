@@ -74,6 +74,8 @@ import {
   learningSummary,
   listFeedback,
 } from './src/services/learning.ts';
+import { TEMPLATES } from './src/services/templates.ts';
+import { BUILTIN_PLUGINS } from './src/services/pluginRegistry.ts';
 import type {
   BridgeHandshakePayload,
   DailyReflection,
@@ -3738,6 +3740,134 @@ app.post('/api/beta/interest', (req: Request, res: Response) => {
     const entry = addBetaInterest(req.body || {});
     return res.json({ status: 'success', entry, message: 'Beta interest saved on this computer. Thank you for testing Atlas.' });
   } catch (err: any) { return res.status(400).json({ status: 'error', message: String(err?.message || err) }); }
+});
+
+
+// Accounts, login counting, templates, and plugin registry.
+// Hosted Atlas requires sign in. Guest access is a limited local
+// demo only. A login is counted only with clear consent and a
+// verified provider token. See docs/ACCOUNTS_AND_PRIVACY.md.
+const ACCOUNTS_FILE = path.join(os.homedir(), '.atlas', 'accounts.json');
+type AccountRecord = {
+  id: string; email: string; provider: string;
+  firstSeenAt: string; lastLoginAt?: string; lastActiveAt: string;
+  loginCount: number; consentVersion: string;
+};
+function loadAccounts(): { users: Record<string, AccountRecord>; logins: Array<{ userId: string; email: string; provider: string; at: string }> } {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(ACCOUNTS_FILE, 'utf8'));
+    return { users: parsed.users || {}, logins: parsed.logins || [] };
+  } catch {
+    return { users: {}, logins: [] };
+  }
+}
+function saveAccounts(store: ReturnType<typeof loadAccounts>): void {
+  fs.mkdirSync(path.dirname(ACCOUNTS_FILE), { recursive: true });
+  fs.writeFileSync(ACCOUNTS_FILE, JSON.stringify(store, null, 2), 'utf8');
+}
+async function verifyAccountToken(req: Request): Promise<
+  | { ok: true; admin?: boolean; provider: string; subject: string; email: string }
+  | { ok: false; status: number; message: string }
+> {
+  const bearer = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+  if (!bearer) return { ok: false, status: 401, message: 'Sign in required.' };
+  const adminToken = String(process.env.ATLAS_ADMIN_TOKEN || '').trim();
+  if (adminToken && bearer === adminToken) {
+    return { ok: true, admin: true, provider: 'admin-token', subject: 'admin', email: '' };
+  }
+  const apiKey = String(process.env.FIREBASE_WEB_API_KEY || '').trim();
+  if (!apiKey) {
+    if (String(process.env.ATLAS_AUTH_ALLOW_UNVERIFIED || '') === '1') {
+      const profile = (req.body?.devProfile || {}) as Record<string, unknown>;
+      return {
+        ok: true,
+        provider: String(profile.provider || 'google'),
+        subject: String(profile.subject || 'dev-user'),
+        email: String(profile.email || 'dev@example.com'),
+      };
+    }
+    return { ok: false, status: 501, message: 'Account counting is not configured yet. Set FIREBASE_WEB_API_KEY in the server environment so Atlas can verify sign in tokens.' };
+  }
+  const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ idToken: bearer }),
+  });
+  const data: any = await res.json().catch(() => ({}));
+  const user = Array.isArray(data.users) ? data.users[0] : null;
+  if (!res.ok || !user?.localId) {
+    return { ok: false, status: 401, message: 'Sign in token could not be verified. Please sign in again.' };
+  }
+  return { ok: true, provider: 'google', subject: String(user.localId), email: String(user.email || '') };
+}
+async function handleAccountLogin(req: Request, res: Response, heartbeatOnly: boolean) {
+  if (!heartbeatOnly && req.body?.consentGiven !== true) {
+    return res.status(400).json({ status: 'error', message: 'Consent is required before Atlas counts a login.' });
+  }
+  const identity = await verifyAccountToken(req);
+  if (!identity.ok) return res.status(identity.status).json({ status: 'error', message: identity.message });
+  if (identity.admin) return res.status(400).json({ status: 'error', message: 'Admin token is not a user account.' });
+  const salt = String(process.env.ATLAS_ACCOUNT_HASH_SALT || 'atlas');
+  const id = crypto.createHash('sha256').update(`${salt}:${identity.provider}:${identity.subject}`).digest('hex').slice(0, 32);
+  const now = new Date();
+  const store = loadAccounts();
+  const existing = store.users[id];
+  const user: AccountRecord = existing || {
+    id, email: identity.email, provider: identity.provider,
+    firstSeenAt: now.toISOString(), lastActiveAt: now.toISOString(),
+    loginCount: 0, consentVersion: String(req.body?.consentVersion || ''),
+  };
+  user.email = identity.email || user.email;
+  user.lastActiveAt = now.toISOString();
+  user.consentVersion = String(req.body?.consentVersion || user.consentVersion);
+  if (!heartbeatOnly) {
+    user.lastLoginAt = now.toISOString();
+    user.loginCount += 1;
+    store.logins = [...store.logins, { userId: id, email: user.email, provider: user.provider, at: now.toISOString() }].slice(-1000);
+  }
+  store.users[id] = user;
+  saveAccounts(store);
+  return res.json({ status: 'success', counted: !heartbeatOnly, isNewUser: !existing, loginCount: user.loginCount, store: 'file', durable: true });
+}
+app.post('/api/auth/session', (req: Request, res: Response) => { void handleAccountLogin(req, res, false); });
+app.post('/api/auth/heartbeat', (req: Request, res: Response) => { void handleAccountLogin(req, res, true); });
+app.get('/api/admin/stats', async (req: Request, res: Response) => {
+  const identity = await verifyAccountToken(req);
+  if (!identity.ok) return res.status(identity.status).json({ status: 'error', message: identity.message });
+  const allow = String(process.env.ATLAS_ADMIN_EMAILS || '').toLowerCase().split(',').map((x) => x.trim()).filter(Boolean);
+  if (!identity.admin && !(identity.email && allow.includes(identity.email.toLowerCase()))) {
+    return res.status(403).json({ status: 'error', message: 'Admin access required. Sign in with an admin email, or use the admin token.' });
+  }
+  const store = loadAccounts();
+  const users = Object.values(store.users);
+  const now = Date.now();
+  const day = 24 * 60 * 60 * 1000;
+  const today = new Date().toISOString().slice(0, 10);
+  return res.json({
+    status: 'success',
+    stats: {
+      totalUsers: users.length,
+      totalLogins: users.reduce((sum, u) => sum + u.loginCount, 0),
+      activeNow: users.filter((u) => now - Date.parse(u.lastActiveAt) < 15 * 60 * 1000).length,
+      active30Days: users.filter((u) => now - Date.parse(u.lastActiveAt) < 30 * day).length,
+      newUsers30Days: users.filter((u) => now - Date.parse(u.firstSeenAt) < 30 * day).length,
+      loginsToday: store.logins.filter((l) => l.at.slice(0, 10) === today).length,
+      recentLogins: store.logins.slice(-20).reverse().map((l) => ({ email: l.email, provider: l.provider, at: l.at })),
+      store: 'file',
+      durable: true,
+      note: 'Login counting is stored locally in ~/.atlas/accounts.json.',
+    },
+  });
+});
+app.get('/api/templates', (_req: Request, res: Response) => {
+  return res.json({ status: 'success', templates: TEMPLATES });
+});
+app.get('/api/plugins', (_req: Request, res: Response) => {
+  return res.json({
+    status: 'success',
+    plugins: BUILTIN_PLUGINS,
+    note: 'Plugin skills are declarative prompt manifests. Atlas never runs arbitrary plugin code.',
+  });
 });
 
 app.get('/api/health', async (_req: Request, res: Response) => {

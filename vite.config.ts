@@ -13,6 +13,45 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          cleanupOutdatedCaches: true,
+          clientsClaim: true,
+          skipWaiting: true,
+          // Offline: the app shell loads from cache, read only API
+          // answers fall back to the last good copy, and fonts and
+          // images are cached. Writes are never cached. Messages
+          // sent offline queue on the device instead, see
+          // src/services/offlineQueue.ts.
+          navigateFallback: '/index.html',
+          navigateFallbackDenylist: [/^\/api\//],
+          runtimeCaching: [
+            {
+              urlPattern: /\/api\/(health|skills|atlas\/skills|templates|plugins|providers|beta|cloud\/health)$/,
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'atlas-api-readonly',
+                networkTimeoutSeconds: 4,
+                expiration: { maxEntries: 32, maxAgeSeconds: 60 * 60 * 24 },
+                cacheableResponse: { statuses: [0, 200] },
+              },
+            },
+            {
+              urlPattern: /^https:\/\/fonts\.(googleapis|gstatic)\.com\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'atlas-fonts',
+                expiration: { maxEntries: 16, maxAgeSeconds: 60 * 60 * 24 * 365 },
+                cacheableResponse: { statuses: [0, 200] },
+              },
+            },
+            {
+              urlPattern: /\.(?:png|jpg|jpeg|svg|webp|ico)$/i,
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'atlas-images',
+                expiration: { maxEntries: 64, maxAgeSeconds: 60 * 60 * 24 * 30 },
+              },
+            },
+          ],
         },
         devOptions: {
           enabled: true,

@@ -25,6 +25,7 @@
     "@vitejs/plugin-react": "^6.1.1",
     "canvas-confetti": "^1.9.4",
     "dotenv": "^17.2.3",
+    "electron-updater": "^6.8.11",
     "express": "^4.21.2",
     "firebase": "^13.5.1",
     "jszip": "^3.10.2",
@@ -45,12 +46,12 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
+    "electron": "^45.8.3",
+    "electron-builder": "^26.18.0",
     "esbuild": "^0.28.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
-    "typescript": "^7.0.2",
-    "electron": "^45.8.3",
-    "electron-builder": "^26.18.0"
+    "typescript": "^7.0.2"
   },
   "description": "Atlas, a desktop AI assistant for anybody who uses the internet. Talk to it, give it a goal, approve the steps that matter.",
   "main": "electron/main.cjs",
@@ -137,8 +138,20 @@
           "path": "/Applications"
         }
       ]
-    }
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "DivineJay-254",
+        "repo": "Atlas",
+        "releaseType": "release"
+      }
+    ]
   },
   "author": "Divine Akena, Avan Makerspace",
-  "homepage": "https://github.com/DivineJay-254/Atlas"
+  "homepage": "https://github.com/DivineJay-254/Atlas",
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0",
+    "npm": ">=10"
+  }
 }

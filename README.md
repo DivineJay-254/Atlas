@@ -170,6 +170,20 @@ Atlas Cloud is this same server, deployed once by the publisher, so users just s
 
 Self hosting for one person is simpler: deploy, set the provider key and `ATLAS_CLOUD_TOKEN`, then enter the cloud address and that token as the access code in Settings.
 
+On Vercel, Atlas deploys as one serverless function. `api/[...path].js` routes every hosted `/api/*` endpoint through `api/_router.js`, so the hosted copy fits the Hobby plan function limit. Installs use `npm ci` with the committed `package-lock.json` as the only lockfile, so native optional dependencies such as lightningcss resolve for the Linux build machine instead of the machine that last edited the project.
+
+## Accounts, onboarding, and everyday help
+
+Hosted Atlas requires sign in. Guest access is a limited local demo only: demo, briefing, focus timer, help, and templates on that device, with no cloud and no computer control. Local and desktop copies keep the instant start.
+
+With clear consent at sign in, Atlas counts every login, so the admin can see total users, total logins, and who is active, in More, Account, Admin stats. The server verifies the provider token before counting. Stored fields are hashed account id, email, provider, first seen, last login, last active, login count, and consent version. No chat content, no files, no keys. Full setup and privacy notes are in `docs/ACCOUNTS_AND_PRIVACY.md`.
+
+First run shows a short onboarding tour. More also holds starter templates in English and Swahili, plugin skills, accessibility options (large text, high contrast, reduce motion), language choice, and crash reporting consent, which is off by default. Swahili covers sign in, the tour, templates, and settings, and voice recognition follows the chosen language.
+
+Offline, Atlas loads from cache, read only answers fall back to the last good copy, and messages sent offline queue on the device and send when the connection returns.
+
+Plugin skills are declarative prompt manifests, never arbitrary code. See `docs/PLUGINS.md`.
+
 ## Installers
 
 Atlas is packaged like a normal desktop app. Install, open, talk. First run needs no account and no key.
@@ -182,6 +196,8 @@ npm run package     # Unpacked build for testing
 ```
 
 Release builds should be code signed on Windows and signed plus notarized on macOS before wide release. See `SECURITY.md`.
+
+Packaged builds check GitHub releases for updates, ask before downloading, and ask again before restarting to install. Publish configuration lives in `package.json` under `build.publish`. Set `ATLAS_AUTO_UPDATE=off` to disable update checks.
 
 ## Atlas Cloud health
 
