@@ -109,7 +109,64 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
+app.disable('x-powered-by');
 app.use(express.json({ limit: '15mb' }));
+
+// Security headers on every local response. The hosted copies set
+// the same headers in vercel.json and public/_headers.
+app.use((_req: Request, res: Response, next: any) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=(), payment=(), usb=()');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
+  return next();
+});
+
+// A random website must not drive local Atlas. Browsers send Origin
+// and Sec-Fetch-Site on cross site posts, so state changing API
+// calls from other sites are refused. Same origin Atlas, Electron,
+// and local tools with no Origin keep working. Approval gates and
+// the audit log still apply inside each action.
+const localRateBuckets = new Map<string, { count: number; resetAt: number }>();
+app.use('/api', (req: Request, res: Response, next: any) => {
+  const method = String(req.method || 'GET').toUpperCase();
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
+    const origin = req.headers.origin;
+    const fetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+    if (fetchSite === 'cross-site' || (origin && !isAllowedOrigin(origin, req.get('host')))) {
+      return res.status(403).json({ status: 'error', message: 'That request came from another site, so Atlas refused it.' });
+    }
+    if (req.body !== undefined && req.body !== null && (typeof req.body !== 'object' || Array.isArray(req.body))) {
+      return res.status(400).json({ status: 'error', message: 'Request body must be a JSON object.' });
+    }
+  }
+  const bucketName = /\/(cloud|auth|admin|connections|providers\/test)/.test(req.path) ? 'strict' : /\/(chat|tts|vision|tools|computer|planner)/.test(req.path) ? 'work' : 'general';
+  const limit = bucketName === 'strict' ? 60 : bucketName === 'work' ? 120 : 600;
+  const key = `${bucketName}:${req.ip || req.socket?.remoteAddress || 'local'}`;
+  const now = Date.now();
+  let bucket = localRateBuckets.get(key);
+  if (!bucket || bucket.resetAt <= now) {
+    bucket = { count: 0, resetAt: now + 60_000 };
+    localRateBuckets.set(key, bucket);
+  }
+  bucket.count += 1;
+  if (bucket.count > limit) {
+    res.setHeader('Retry-After', String(Math.max(1, Math.ceil((bucket.resetAt - now) / 1000))));
+    return res.status(429).json({ status: 'error', message: 'Too many requests. Please wait a moment and try again.' });
+  }
+  return next();
+});
+
+// Crash recovery. One bad background promise must not take Atlas
+// down. Log the error name only, never user content or secrets.
+process.on('unhandledRejection', (reason: any) => {
+  console.error('Atlas recovered from a background error:', String(reason?.name || 'Error'));
+});
+process.on('uncaughtException', (err: any) => {
+  console.error('Atlas recovered from an unexpected error:', String(err?.name || 'Error'));
+});
 
 // Providers are only OpenAI, Atlas Cloud, OpenRouter, Claude, Ollama,
 // and local mode. OpenAI is the default server provider. Atlas Cloud
@@ -4041,6 +4098,7 @@ function attachWebSocketBridge(server: http.Server, pathFilter?: string) {
 
 function createBridgeServer(): http.Server {
   const bridgeApp = express();
+  bridgeApp.disable('x-powered-by');
   bridgeApp.use(express.json({ limit: '4mb' }));
 
   // Enforce strict Origin allowlist & CORS on localhost:8765
@@ -4118,9 +4176,11 @@ async function startServer() {
   // Global Express JSON error handler for malformed request bodies on /api routes
   app.use((err: any, req: Request, res: Response, next: any) => {
     if (req.path.startsWith('/api')) {
-      return res.status(err?.status || 500).json({
+      const status = Number(err?.status) || 500;
+      console.error('Atlas API error', { path: req.path, status, error: String(err?.name || 'Error') });
+      return res.status(status).json({
         status: 'error',
-        error: err?.message || 'Internal API error',
+        message: status < 500 ? 'That request could not be read. Please check it and try again.' : 'Atlas hit a problem and recovered. Please try that again.',
       });
     }
     return next(err);
@@ -4203,8 +4263,12 @@ export class ErrorOverlay extends HTMLElement {}
     });
   }
 
-  mainServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`Atlas Floating HUD server running on http://0.0.0.0:${PORT}`);
+  // Loopback by default. Local Atlas can control this computer, so
+  // it must not listen on the whole network unless the owner opts
+  // in with ATLAS_BIND_HOST and understands the risk.
+  const bindHost = String(process.env.ATLAS_BIND_HOST || '127.0.0.1').trim() || '127.0.0.1';
+  mainServer.listen(PORT, bindHost, () => {
+    console.log(`Atlas Floating HUD server running on http://${bindHost}:${PORT}`);
     if (!proactiveWatcherTimer) {
       proactiveWatcherTimer = setInterval(runProactiveWatchCycle, 15_000);
       setTimeout(() => {

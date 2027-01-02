@@ -15,3 +15,7 @@ firebase-applet-config.json
 release/
 .wrangler/
 .dev.vars*
+*.pem
+*.key
+credentials.json
+service-account*.json

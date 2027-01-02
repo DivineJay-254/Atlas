@@ -43,3 +43,44 @@ Atlas can see screens, move a mouse, type, organize files, draft email, and lear
 ## Reporting a problem
 
 If you find a security problem in Atlas, contact the publisher privately with steps to reproduce. Do not post keys, tokens, or private user data in a public issue.
+
+## Hardening now enforced in code
+
+- Hosted API responses carry security headers, and both hosted
+  copies set a content security policy, frame denial, referrer
+  policy, permissions policy, and transport security.
+- Public hosted chat, vision, and voice never spend a publisher
+  server provider key. Server keys run only behind the authorized
+  Atlas Cloud routes. Bring your own key requests use that key only.
+- Hosted routes validate methods, JSON object bodies, message size,
+  focus actions, provider names, email shape, and vision image type
+  and size. Strict, work, and general routes have rate limit brakes.
+- Hosted errors recover with a calm retry message. Logs keep route,
+  method, status, and timing only, never bodies or secrets.
+- Local Atlas listens on loopback by default. Cross site posts to
+  the local API are refused, so a random website cannot drive the
+  desktop through the local server. Approval gates and the computer
+  audit log still apply to every action.
+- The interface has an error boundary with try again and reload.
+  Electron restarts a crashed local server a few times, reloads a
+  crashed renderer, and keeps outside links out of the HUD window.
+- `npm test` runs the secret scan, Cloudflare adapter tests, and
+  hardening tests. CI also runs lint, build, and dependency audit.
+
+## Still needs the owner
+
+- Rotate every key that was ever committed, including anything in
+  the December 2026 GitHub secret alert. Deleting files does not
+  clean Git history. Rewrite history or replace the repo before a
+  wide public release if the alert named real keys.
+- Set provider billing caps and spend alerts. Rate limits in code
+  are per server instance, so use the host rate limiter or a KV
+  backed limiter before many public users.
+- Complete Google OAuth verification for restricted Gmail scopes
+  before public launch.
+- Sign Windows installers, sign and notarize macOS builds, and test
+  installers on clean machines.
+- Bring your own keys live in browser local storage on that device.
+  The content security policy lowers script injection risk, but a
+  shared or compromised device is still a risk. Remove keys in
+  Settings on shared computers.

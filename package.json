@@ -20,7 +20,10 @@
     "cloud:health": "node -e \"fetch((process.env.ATLAS_CLOUD_URL||'http://localhost:3000')+'/api/cloud/health').then(r=>r.json()).then(x=>console.log(JSON.stringify(x,null,2))).catch(e=>{console.error(e.message);process.exit(1)})\"",
     "pages:dev": "npm run build && npx wrangler pages dev dist",
     "pages:deploy": "npm run build && npx wrangler pages deploy dist --project-name atlas",
-    "test:cloudflare": "node scripts/test-cloudflare-adapter.mjs"
+    "test:cloudflare": "node scripts/test-cloudflare-adapter.mjs",
+    "check:secrets": "node scripts/check-secrets.mjs",
+    "test:hardening": "node scripts/test-hardening.mjs",
+    "test": "npm run check:secrets && npm run test:cloudflare && npm run test:hardening"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",
