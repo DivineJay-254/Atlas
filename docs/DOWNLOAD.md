@@ -12,8 +12,8 @@ in the newest GitHub release:
 - Windows 10 or 11: `Atlas-Windows-Setup.exe`
 - Mac with Apple silicon: `Atlas-macOS-arm64.dmg`
 - Mac with Intel: `Atlas-macOS-x64.dmg`
-- Linux, most computers: `Atlas-Linux-x64.AppImage`
-- Ubuntu or Debian: `Atlas-Linux-x64.deb`
+- Linux, most computers: `Atlas-Linux-x86_64.AppImage`
+- Ubuntu or Debian: `Atlas-Linux-amd64.deb`
 
 Install steps:
 
