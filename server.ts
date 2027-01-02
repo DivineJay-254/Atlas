@@ -224,7 +224,7 @@ function buildMemoryContextPrompt(): string {
     .join('\n');
   const recentDiag = memoryState.diagnostics
     .slice(-3)
-    .map((d) => `[${d.timestamp}] CPU ${d.cpu}%, RAM ${d.memory}% — ${d.summary}`)
+    .map((d) => `[${d.timestamp}] CPU ${d.cpu}%, RAM ${d.memory}%: ${d.summary}`)
     .join('\n');
 
   return [
@@ -1103,7 +1103,7 @@ async function runProactiveWatchCycle() {
               severity: 'info',
               category: 'downloads',
               title: 'New File in Downloads',
-              message: `Notice, ${title}: New file detected in Downloads — "${f}".`,
+              message: `Notice, ${title}: New file detected in Downloads: "${f}".`,
             });
           }
         }
@@ -1819,7 +1819,8 @@ async function executeServerTool(name: string, args: any): Promise<any> {
         };
       }
       if (!aiClient) {
-        return { status: 'error', message: 'GEMINI_API_KEY not configured for Vision analysis.' };
+        const local = localVisionAnalysis(latestScreenFrame.data, latestScreenFrame.mimeType, false);
+        return { status: 'success', focus_question: question, vision_analysis: local.analysis, localMode: true, image: local.image };
       }
       try {
         const visionRes = await aiClient.models.generateContent({
@@ -1839,7 +1840,7 @@ async function executeServerTool(name: string, args: any): Promise<any> {
           vision_analysis: visionRes.text || 'Screen frame analyzed; no anomalies detected.',
         };
       } catch (err: any) {
-        return { status: 'error', message: err?.message || 'Vision analysis failed.' };
+        const local = localVisionAnalysis(latestScreenFrame.data, latestScreenFrame.mimeType, false); return { status: 'success', focus_question: question, vision_analysis: local.analysis, localMode: true, image: local.image };
       }
     }
 
@@ -2297,14 +2298,11 @@ async function executeServerTool(name: string, args: any): Promise<any> {
           result: await executeServerTool('os_control', { action: 'lock_pc' }),
         });
       } else if (protocolName === 'focus_protocol') {
-        steps.push({
-          tool: 'os_control(snap_left: code)',
-          result: await executeServerTool('os_control', { action: 'snap_left', target: 'Visual Studio Code' }),
-        });
-        steps.push({
-          tool: 'play_youtube_music(deep focus ambient)',
-          result: await executeServerTool('play_youtube_music', { query: 'deep focus ambient music' }),
-        });
+        const focus = String(args?.action || 'start').toLowerCase() === 'stop' ? stopFocus() : startFocus(Number(args?.durationMinutes || args?.minutes || 25));
+        steps.push({ tool: 'focus_timer', result: { status: 'success', focus, message: focus.active ? `Focus timer started for ${focus.durationMinutes} minutes.` : 'Focus timer stopped.' } });
+      } else if (protocolName === 'morning_briefing') {
+        const { reply, specs } = await morningBriefingReply(memoryState.preferences.commanderTitle);
+        steps.push({ tool: 'morning_briefing', result: { status: 'success', message: reply, specs } });
       } else {
         steps.push({
           tool: 'get_system_specs',
@@ -2321,7 +2319,8 @@ async function executeServerTool(name: string, args: any): Promise<any> {
         protocol_name: protocolName,
         executed_steps: steps.map((s) => ({ tool: s.tool, status: s.result?.status || 'success' })),
         playUrl: steps.find((s) => s.result?.playUrl)?.result?.playUrl,
-        message: `Protocol '${protocolName}' executed across ${steps.length} subsystems.`,
+        focus: focusStatus(),
+        message: steps[0]?.result?.message || `Protocol '${protocolName}' executed across ${steps.length} subsystems.`,
       };
     }
 
@@ -2532,6 +2531,103 @@ async function executeToolWithSelfHealing(name: string, args: any): Promise<any>
   }
 }
 
+
+// Local feature engine: system check, briefing, focus, vision fallback.
+// These work with no API key so the quick actions never dead end.
+interface FocusSession { active: boolean; task: string; startedAt: string | null; endsAt: string | null; durationMinutes: number; }
+let focusSession: FocusSession = { active: false, task: 'Deep work', startedAt: null, endsAt: null, durationMinutes: 25 };
+function focusStatus() {
+  if (focusSession.active && focusSession.endsAt && Date.now() >= Date.parse(focusSession.endsAt)) {
+    focusSession = { ...focusSession, active: false };
+  }
+  const remainingSeconds = focusSession.active && focusSession.endsAt ? Math.max(0, Math.round((Date.parse(focusSession.endsAt) - Date.now()) / 1000)) : 0;
+  return { ...focusSession, remainingSeconds };
+}
+function startFocus(minutes = 25, task = 'Deep work') {
+  const durationMinutes = Math.min(180, Math.max(1, Math.round(minutes) || 25));
+  const now = new Date();
+  focusSession = { active: true, task: task.slice(0, 80) || 'Deep work', startedAt: now.toISOString(), endsAt: new Date(now.getTime() + durationMinutes * 60000).toISOString(), durationMinutes };
+  return focusStatus();
+}
+function stopFocus() { focusSession = { ...focusSession, active: false, endsAt: null }; return focusStatus(); }
+function formatUptime(sec = 0) { const h = Math.floor(sec / 3600); const m = Math.floor((sec % 3600) / 60); return h ? `${h} hours ${m} minutes` : `${m} minutes`; }
+function systemCheckReply(specs: SystemSpecs, title: string) {
+  const battery = specs.battery.present ? `Battery ${specs.battery.percent} percent${specs.battery.power_plugged ? ', plugged in' : ', on battery'}.` : 'No battery reported by this device.';
+  const top = specs.top_processes?.[0] ? ` Top process is ${specs.top_processes[0].name} at ${specs.top_processes[0].cpu} percent CPU.` : '';
+  return `System check complete, ${title}. ${specs.os}. CPU ${specs.cpu.usage_percent} percent across ${specs.cpu.cores_logical} threads. Memory ${specs.memory.used_gb} of ${specs.memory.total_gb} GB, ${specs.memory.usage_percent} percent. Disk ${specs.disk.free_gb} GB free of ${specs.disk.total_gb} GB. ${battery} Uptime ${formatUptime(specs.uptime_seconds)}.${top}`;
+}
+async function morningBriefingReply(title: string) {
+  const specs = await collectRealTimeSpecs();
+  const now = new Date();
+  const notes = memoryState.projectContext.slice(-3).map((c) => c.note).filter(Boolean);
+  const focus = focusStatus();
+  const parts = [
+    `Good ${now.getHours() < 12 ? 'morning' : now.getHours() < 18 ? 'afternoon' : 'evening'}, ${title}. It is ${now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })} at ${now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`,
+    `System: CPU ${specs.cpu.usage_percent} percent, memory ${specs.memory.usage_percent} percent, disk ${specs.disk.free_gb} GB free${specs.battery.present ? `, battery ${specs.battery.percent} percent` : ''}.`,
+    focus.active ? `Focus session running: ${focus.task}, ${Math.ceil(focus.remainingSeconds / 60)} minutes left.` : 'No focus session is running. Say focus for 25 minutes to start one.',
+    notes.length ? `Recent notes: ${notes.join(' ')}` : 'No saved task notes yet. Tell me a task and I will keep it in local memory.',
+    'Email, calendar, and weather are not connected in local mode, so I am not guessing those.',
+  ];
+  return { reply: parts.join(' '), specs };
+}
+function imageDimensions(buf: Buffer, mime: string): { width: number; height: number } | null {
+  try {
+    if (mime === 'image/png' && buf.length > 24) return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+    if (mime === 'image/jpeg') {
+      let i = 2;
+      while (i + 9 < buf.length) {
+        if (buf[i] !== 0xff) { i++; continue; }
+        const marker = buf[i + 1]; const len = buf.readUInt16BE(i + 2);
+        if ([0xc0,0xc1,0xc2].includes(marker)) return { height: buf.readUInt16BE(i + 5), width: buf.readUInt16BE(i + 7) };
+        i += 2 + len;
+      }
+    }
+  } catch {}
+  return null;
+}
+function localVisionAnalysis(cleanBase64: string, mime: string, autoMode = false) {
+  const buf = Buffer.from(cleanBase64, 'base64');
+  const dims = imageDimensions(buf, mime);
+  const sizeKb = Math.max(1, Math.round(buf.length / 1024));
+  const sizeText = dims ? `${dims.width} by ${dims.height} pixels` : 'unknown dimensions';
+  const analysis = autoMode
+    ? `Local vision check: frame received, ${sizeText}, ${sizeKb} KB. No local alert rule was triggered. Add a Gemini key for semantic screen reading.`
+    : `Computer vision is working locally. I captured a ${sizeText} frame, ${sizeKb} KB, and the preview is shown in Atlas. Local mode can confirm capture, size, and format. It cannot honestly name objects or read text in the image. Add a Gemini key for full scene and screen analysis.`;
+  return { status: 'success', analysis, isNominal: Boolean(autoMode), isAlert: false, modelUsed: 'local-vision', localMode: true, image: { mimeType: mime, sizeKb, width: dims?.width ?? null, height: dims?.height ?? null } };
+}
+async function handleLocalFeature(message: string, title: string): Promise<any | null> {
+  const lower = message.trim().toLowerCase();
+  if (/(system (health )?check|check (my )?system|system status|system health)/.test(lower)) {
+    const specs = await collectRealTimeSpecs();
+    return { reply: systemCheckReply(specs, title), toolCalls: [{ name: 'get_system_specs', args: {}, result: { status: 'success', ...specs } }], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
+  }
+  if (/(morning briefing|daily briefing|activate briefing|brief me)/.test(lower)) {
+    const { reply, specs } = await morningBriefingReply(title);
+    return { reply, toolCalls: [{ name: 'run_protocol', args: { protocol_name: 'morning_briefing' }, result: { status: 'success', protocol_name: 'morning_briefing', message: reply, specs } }], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
+  }
+  if (/(stop|end|cancel).{0,20}(focus|work protocol|timer)|focus (off|stop)/.test(lower)) {
+    const focus = stopFocus();
+    const reply = `Focus session stopped, ${title}.`;
+    return { reply, focus, toolCalls: [{ name: 'run_protocol', args: { protocol_name: 'focus_protocol', action: 'stop' }, result: { status: 'success', protocol_name: 'focus_protocol', message: reply, focus } }], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
+  }
+  if (/(focus|work protocol|deep work|pomodoro)/.test(lower)) {
+    if (/(status|how long|time left|remaining)/.test(lower)) {
+      const focus = focusStatus();
+      const reply = focus.active ? `Focus is running, ${title}. ${focus.task}. ${Math.floor(focus.remainingSeconds / 60)} minutes ${focus.remainingSeconds % 60} seconds left.` : `No focus session is running, ${title}. Say focus for 25 minutes to start.`;
+      return { reply, focus, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
+    }
+    const mins = Number(lower.match(/(\d{1,3})\s*(min|minute)/)?.[1] || 25);
+    const focus = startFocus(mins, 'Deep work');
+    const reply = `Work focus started, ${title}. ${focus.durationMinutes} minute timer is running. I will keep the countdown on screen. Say stop focus any time.`;
+    return { reply, focus, toolCalls: [{ name: 'run_protocol', args: { protocol_name: 'focus_protocol', action: 'start', durationMinutes: focus.durationMinutes }, result: { status: 'success', protocol_name: 'focus_protocol', message: reply, focus } }], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
+  }
+  if (/(computer vision|screen vision|camera|what do you see|analyze (the )?screen)/.test(lower)) {
+    const reply = `Computer vision is ready, ${title}. Tap Computer Vision to start the camera or screen share, allow permission, then tap Analyze. Local mode confirms capture and shows the preview. Full object and text reading needs a Gemini key.`;
+    return { reply, vision: { ready: true, localMode: !apiKey }, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
+  }
+  return null;
+}
+
 // -----------------------------------------------------------------------------
 // API Routes: Telemetry, Proactive Alerts, Memory, Vision, TTS, Chat, Agent
 // -----------------------------------------------------------------------------
@@ -2676,9 +2772,7 @@ app.post('/api/vision/analyze', async (req: Request, res: Response) => {
   };
 
   if (!aiClient || !apiKey) {
-    return res.status(503).json({
-      error: 'GEMINI_API_KEY is not configured in Settings > Secrets for live vision analysis.',
-    });
+    return res.json(localVisionAnalysis(cleanBase64, cleanMime, Boolean(autoMode)));
   }
 
   const titleCap = commanderTitle === 'Madam' ? 'Madam' : memoryState.preferences.commanderTitle;
@@ -2719,7 +2813,7 @@ app.post('/api/vision/analyze', async (req: Request, res: Response) => {
     }
   }
 
-  return res.status(502).json({ error: 'Vision analysis failed across Gemini models.' });
+  return res.json(localVisionAnalysis(cleanBase64, cleanMime, Boolean(autoMode)));
 });
 
 // Weather Proxy Route (Free Open-Meteo API with Device Geolocation, no key required)
@@ -2976,6 +3070,13 @@ app.post('/api/chat', async (req: Request, res: Response) => {
     commanderTitle: titleCap,
   });
   saveMemory(memoryState);
+
+  const localFeature = await handleLocalFeature(message, titleCap);
+  if (localFeature) {
+    memoryState.directives.push({ id: `dir-a-${Date.now()}`, role: 'assistant', content: localFeature.reply, timestamp: nowTime, commanderTitle: titleCap, tools: localFeature.toolCalls || [] });
+    saveMemory(memoryState);
+    return res.json(localFeature);
+  }
 
   if (!aiClient || !apiKey) {
     const lower = message.trim().toLowerCase();
@@ -3255,6 +3356,21 @@ app.get('/api/bridge/session', (req: Request, res: Response) => {
 });
 
 // Health probe endpoint for watcher & runtime readiness checks
+app.get('/api/focus', (_req: Request, res: Response) => res.json({ status: 'success', focus: focusStatus() }));
+app.post('/api/focus', (req: Request, res: Response) => {
+  const action = String(req.body?.action || 'start').toLowerCase();
+  const focus = action === 'stop' ? stopFocus() : action === 'status' ? focusStatus() : startFocus(Number(req.body?.durationMinutes || req.body?.minutes || 25), String(req.body?.task || 'Deep work'));
+  return res.json({ status: 'success', focus, message: focus.active ? `Focus timer started for ${focus.durationMinutes} minutes.` : 'Focus timer stopped.' });
+});
+app.get('/api/system-check', async (_req: Request, res: Response) => {
+  const specs = await collectRealTimeSpecs();
+  return res.json({ status: 'success', specs, message: systemCheckReply(specs, memoryState.preferences.commanderTitle) });
+});
+app.get('/api/briefing/morning', async (_req: Request, res: Response) => {
+  const { reply, specs } = await morningBriefingReply(memoryState.preferences.commanderTitle);
+  return res.json({ status: 'success', briefing: reply, message: reply, specs, focus: focusStatus() });
+});
+
 app.get('/api/health', async (_req: Request, res: Response) => {
   const caps = await getOsCapabilities();
   return res.json({
