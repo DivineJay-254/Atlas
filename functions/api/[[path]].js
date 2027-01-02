@@ -13,6 +13,7 @@
 
 import { routeApiRequest } from '../../api/_router.js';
 import { setCloudflareAiBinding } from '../../api/_cloudflare_ai.js';
+import { setCloudflareKvBinding } from '../../api/_kv.js';
 
 const MAX_BODY_BYTES = 12 * 1024 * 1024;
 
@@ -20,6 +21,7 @@ export function applyCloudflareEnv(env = {}) {
   // Workers AI binding. This is an object, never a process.env value
   // and never a key. Signed in Atlas Cloud routes use it as the brain.
   setCloudflareAiBinding(env?.AI);
+  setCloudflareKvBinding(env?.ATLAS_KV || env?.KV);
   if (!globalThis.process) globalThis.process = {};
   if (!globalThis.process.env) globalThis.process.env = {};
   for (const [name, value] of Object.entries(env || {})) {

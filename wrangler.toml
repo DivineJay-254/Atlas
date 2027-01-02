@@ -16,3 +16,11 @@ ATLAS_HOSTING_PLATFORM = "cloudflare"
 # redeploy. See docs/CLOUDFLARE.md.
 [ai]
 binding = "AI"
+
+# Durable storage for beta records, login counting, and encrypted
+# Google tokens. Create a KV namespace in Cloudflare, then add a
+# binding named ATLAS_KV in Pages Settings for Production and
+# Preview, or uncomment and fill the namespace id below.
+# [[kv_namespaces]]
+# binding = "ATLAS_KV"
+# id = "replace-with-kv-namespace-id"

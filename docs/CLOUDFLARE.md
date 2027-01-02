@@ -88,7 +88,7 @@ Server variables for sign in, accounts, and Google connections:
 - `ATLAS_CONNECTION_ENCRYPTION_KEY`, if set on Vercel. Use the same
   value as Vercel if existing encrypted Google tokens in shared KV
   storage must stay readable.
-- `ATLAS_KV_REST_URL` and `ATLAS_KV_REST_TOKEN`. Set these for
+- `ATLAS_KV` Cloudflare KV binding, or `ATLAS_KV_REST_URL` and `ATLAS_KV_REST_TOKEN`. Set these for
   durable login counting, Google tokens, and beta records. Atlas
   uses the Upstash compatible REST store. A Cloudflare KV binding
   is not read by the current router. Setup and checks are in

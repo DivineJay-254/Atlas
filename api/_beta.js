@@ -4,37 +4,16 @@
 // Without KV nothing is stored and the reply says so plainly, instead
 // of pretending a serverless instance kept the record.
 import { createHash } from 'node:crypto';
+import { kvCommand, kvStoreInfo } from './_kv.js';
 
 const envOf = (name) => String(process.env[name] || '').trim();
 const MAX_RECORDS = 500;
 
-export function betaStoreInfo() {
-  const durable = Boolean(envOf('ATLAS_KV_REST_URL') && envOf('ATLAS_KV_REST_TOKEN'));
-  return {
-    store: durable ? 'kv' : 'none',
-    durable,
-    note: durable
-      ? 'Beta submissions are stored in the configured KV store.'
-      : 'Beta submissions are not stored on this hosted copy. Set ATLAS_KV_REST_URL and ATLAS_KV_REST_TOKEN for durable beta records.',
-  };
-}
+export function betaStoreInfo() { const info = kvStoreInfo(); return { store: info.durable ? info.store : 'none', durable: info.durable, note: info.durable ? `Beta submissions are ${info.note.charAt(0).toLowerCase()}${info.note.slice(1)}` : 'Beta submissions are not stored on this hosted copy. Add a Cloudflare KV binding named ATLAS_KV for durable beta records.' }; }
 
-async function kv(command) {
-  const url = envOf('ATLAS_KV_REST_URL').replace(/\/$/, '');
-  const token = envOf('ATLAS_KV_REST_TOKEN');
-  if (!url || !token) return undefined;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify(command),
-  });
-  if (!res.ok) throw new Error(`Beta store request failed (${res.status}).`);
-  const data = await res.json().catch(() => ({}));
-  return data.result;
-}
 
 async function appendRecord(key, record, dedupeHash = '') {
-  const raw = await kv(['GET', key]).catch(() => undefined);
+  const raw = await kvCommand(['GET', key]).catch(() => undefined);
   if (raw === undefined) return { stored: false };
   let list = [];
   if (typeof raw === 'string' && raw) {
@@ -43,7 +22,7 @@ async function appendRecord(key, record, dedupeHash = '') {
   if (dedupeHash) list = list.filter((item) => item?.emailHash !== dedupeHash);
   list.push(record);
   list = list.slice(-MAX_RECORDS);
-  const result = await kv(['SET', key, JSON.stringify(list)]).catch(() => undefined);
+  const result = await kvCommand(['SET', key, JSON.stringify(list)]).catch(() => undefined);
   return { stored: result !== undefined, total: list.length };
 }
 

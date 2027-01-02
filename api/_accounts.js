@@ -12,6 +12,7 @@
 // admin stats say so plainly instead of pretending.
 
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { kvCommand, kvStoreInfo } from './_kv.js';
 
 const envOf = (name) => String(process.env[name] || '').trim();
 const memoryStore = { users: {}, logins: [] };
@@ -21,33 +22,11 @@ export function accountHashId(provider, subject) {
   return createHash('sha256').update(`${salt}:${provider}:${subject}`).digest('hex').slice(0, 32);
 }
 
-async function kv(command) {
-  const url = envOf('ATLAS_KV_REST_URL').replace(/\/$/, '');
-  const token = envOf('ATLAS_KV_REST_TOKEN');
-  if (!url || !token) return null;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify(command),
-  });
-  if (!res.ok) throw new Error(`Account store request failed (${res.status}).`);
-  const data = await res.json().catch(() => ({}));
-  return data.result;
-}
 
-export function accountStoreInfo() {
-  const durable = Boolean(envOf('ATLAS_KV_REST_URL') && envOf('ATLAS_KV_REST_TOKEN'));
-  return {
-    store: durable ? 'kv' : 'memory',
-    durable,
-    note: durable
-      ? 'Login counting is durable in the configured KV store.'
-      : 'Login counting is in memory on this server instance. Set ATLAS_KV_REST_URL and ATLAS_KV_REST_TOKEN for durable totals.',
-  };
-}
+export function accountStoreInfo() { const info = kvStoreInfo(); return { store: info.durable ? info.store : 'memory', durable: info.durable, note: info.durable ? `Login counting is durable. ${info.note}` : 'Login counting is in memory on this server instance. Add a Cloudflare KV binding named ATLAS_KV for durable totals.' }; }
 
 async function loadStore() {
-  const raw = await kv(['GET', 'atlas:accounts:v1']).catch(() => null);
+  const raw = await kvCommand(['GET', 'atlas:accounts:v1']).catch(() => null);
   if (typeof raw === 'string' && raw) {
     try {
       const parsed = JSON.parse(raw);
@@ -60,7 +39,7 @@ async function loadStore() {
 async function saveStore(store) {
   memoryStore.users = store.users;
   memoryStore.logins = store.logins;
-  await kv(['SET', 'atlas:accounts:v1', JSON.stringify(store)]).catch(() => {});
+  await kvCommand(['SET', 'atlas:accounts:v1', JSON.stringify(store)]).catch(() => {});
 }
 
 /**

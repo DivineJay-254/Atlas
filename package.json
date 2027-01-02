@@ -23,7 +23,7 @@
     "test:cloudflare": "node scripts/test-cloudflare-adapter.mjs",
     "check:secrets": "node scripts/check-secrets.mjs",
     "test:hardening": "node scripts/test-hardening.mjs",
-    "test": "npm run check:secrets && npm run test:cloudflare && npm run test:hardening && npm run test:kokoro && npm run test:downloads && npm run test:desktop && npm run test:ducking && npm run test:cloudflare-ai && npm run test:streaming && npm run test:perfect",
+    "test": "npm run check:secrets && npm run test:cloudflare && npm run test:hardening && npm run test:kokoro && npm run test:downloads && npm run test:desktop && npm run test:ducking && npm run test:cloudflare-ai && npm run test:streaming && npm run test:kv && npm run test:perfect",
     "test:kokoro": "tsx scripts/test-kokoro-voice.ts",
     "test:downloads": "tsx scripts/test-downloads.ts",
     "test:desktop": "tsx scripts/test-desktop.ts",
@@ -31,7 +31,8 @@
     "test:cloudflare-ai": "node scripts/test-cloudflare-ai.mjs",
     "test:perfect": "tsx scripts/test-atlas-perfect.ts",
     "test:live": "node scripts/live-smoke.mjs",
-    "test:streaming": "tsx scripts/test-streaming-chat.ts"
+    "test:streaming": "tsx scripts/test-streaming-chat.ts",
+    "test:kv": "node scripts/test-kv-binding.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",

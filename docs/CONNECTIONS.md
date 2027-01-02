@@ -24,7 +24,7 @@ Microsoft Outlook and Calendar remain a setup scaffold for now.
    - `GOOGLE_OAUTH_CLIENT_SECRET`
    - `GOOGLE_OAUTH_REDIRECT_URI` with the exact redirect URI above
    - `ATLAS_CONNECTION_ENCRYPTION_KEY` with a long random value
-   - `ATLAS_KV_REST_URL` and `ATLAS_KV_REST_TOKEN` for durable storage
+   - `ATLAS_KV` Cloudflare KV binding, or `ATLAS_KV_REST_URL` and `ATLAS_KV_REST_TOKEN` for durable storage
    - `FIREBASE_WEB_API_KEY`, already used to verify Atlas sign in
 
 6. Redeploy. Open Atlas, sign in with Google, open Settings, then
@@ -67,3 +67,16 @@ Google verification prep, scope justifications, and the demo video
 script are in [GOOGLE_VERIFICATION.md](GOOGLE_VERIFICATION.md).
 Public privacy and terms pages live at `/privacy.html` and
 `/terms.html` on the production domain.
+
+## Microsoft status
+
+Microsoft Outlook and Calendar are coming soon, not live. Atlas reports
+`coming_soon` even if Microsoft environment values exist, because the
+callback, encrypted token storage, Outlook routes, and Calendar routes
+are not built yet. Owner setup for later: register a Microsoft Entra
+app, add redirect
+`https://atlas-divinejay.pages.dev/api/connections/microsoft/callback`,
+request `openid`, `email`, `profile`, `offline_access`, `Mail.Read`,
+`Mail.ReadWrite`, and `Calendars.Read`, set the three
+`MICROSOFT_OAUTH_*` server values, then implement and test the routes
+with the same approval gates as Google. No send endpoint.
