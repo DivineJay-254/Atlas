@@ -314,7 +314,7 @@ export function connectionStatus() {
     note: 'Google Gmail and Calendar connect with your approval. Atlas reads and drafts only, with no send endpoint.',
     providers: defs.map((d) => {
       const configured = Boolean(envOf(d.clientIdEnv) && envOf(d.secretEnv));
-      return { ...d, configured, connected: false, state: configured ? 'ready_to_connect' : 'setup_needed', serverSecretConfigured: Boolean(envOf(d.secretEnv)) };
+      const microsoft = d.id === 'microsoft'; return { ...d, configured: microsoft ? false : configured, connected: false, state: microsoft ? 'coming_soon' : configured ? 'ready_to_connect' : 'setup_needed', serverSecretConfigured: Boolean(envOf(d.secretEnv)), setupNote: microsoft ? 'Microsoft Outlook and Calendar are not live yet. Google is the supported connection. Owner setup later: register a Microsoft Entra app, add redirect https://atlas-divinejay.pages.dev/api/connections/microsoft/callback, set MICROSOFT_OAUTH_CLIENT_ID, MICROSOFT_OAUTH_CLIENT_SECRET, and MICROSOFT_OAUTH_REDIRECT_URI on the server, then build the callback, token storage, Outlook read and draft, and Calendar read routes.' : undefined };
     }),
   };
 }
