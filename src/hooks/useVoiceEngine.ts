@@ -2,8 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 interface UseVoiceEngineOptions {
   status: 'IDLE' | 'LISTENING' | 'COMPUTING' | 'SPEAKING';
-  commanderTitle: 'Sir' | 'Madam';
-  onCommanderTitleChange: (title: 'Sir' | 'Madam') => void;
   onVoiceDirective: (transcript: string) => void;
   onBargeIn: () => void;
   setVoicePitchHz: (hz: number) => void;
@@ -50,13 +48,11 @@ function isMeaningfulSpeech(text: string): boolean {
 
 export function useVoiceEngine({
   status,
-  commanderTitle,
-  onCommanderTitleChange,
   onVoiceDirective,
   onBargeIn,
   setVoicePitchHz,
 }: UseVoiceEngineOptions): VoiceEngineState {
-  // Default ON unless commander says "shut up" or manually toggles mic off
+  // Default ON unless the user says "shut up" or manually toggles mic off
   const [isMicActive, setIsMicActive] = useState(false);
   const [alwaysOnWakeWord, setAlwaysOnWakeWord] = useState(() => { try { return localStorage.getItem('atlas-wake-word') === 'on'; } catch { return false; } });
   const [awakeUntil, setAwakeUntil] = useState<number>(0);
@@ -83,20 +79,16 @@ export function useVoiceEngine({
   const isMicActiveRef = useRef(isMicActive);
   const alwaysOnRef = useRef(alwaysOnWakeWord);
   const awakeUntilRef = useRef(awakeUntil);
-  const commanderTitleRef = useRef(commanderTitle);
   const onVoiceDirectiveRef = useRef(onVoiceDirective);
   const onBargeInRef = useRef(onBargeIn);
-  const onTitleChangeRef = useRef(onCommanderTitleChange);
   const lastBargeInRef = useRef(0);
 
   statusRef.current = status;
   isMicActiveRef.current = isMicActive;
   alwaysOnRef.current = alwaysOnWakeWord;
   awakeUntilRef.current = awakeUntil;
-  commanderTitleRef.current = commanderTitle;
   onVoiceDirectiveRef.current = onVoiceDirective;
   onBargeInRef.current = onBargeIn;
-  onTitleChangeRef.current = onCommanderTitleChange;
 
   useEffect(() => {
     if (prevStatusRef.current !== 'SPEAKING' && status === 'SPEAKING') {
@@ -207,7 +199,7 @@ export function useVoiceEngine({
           loudFrames = 0;
         }
 
-        // Skip pitch estimation while Atlas is speaking so speakers don't flip Sir/Madam
+        // Skip pitch estimation while Atlas is speaking so Atlas speech is not measured as the user
         const inEchoWindow =
           statusRef.current === 'SPEAKING' ||
           Date.now() - speakingEndedAtRef.current < ECHO_COOLDOWN_MS;
@@ -234,11 +226,6 @@ export function useVoiceEngine({
             const detectedPitch = Math.round(sampleRate / bestOffset);
             if (detectedPitch >= 75 && detectedPitch <= 350) {
               setVoicePitchHz(detectedPitch);
-              if (detectedPitch >= 160 && commanderTitleRef.current !== 'Madam') {
-                onTitleChangeRef.current('Madam');
-              } else if (detectedPitch < 160 && commanderTitleRef.current !== 'Sir') {
-                onTitleChangeRef.current('Sir');
-              }
             }
           }
         }
