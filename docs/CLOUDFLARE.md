@@ -26,7 +26,7 @@ Direct upload from a checkout:
 ```bash
 npm ci
 npm run build
-npx wrangler pages deploy dist --project-name atlas
+npx wrangler pages deploy dist --project-name atlas-divinejay
 ```
 
 For local Pages testing with the built app and Functions:
