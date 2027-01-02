@@ -18,5 +18,8 @@
   <true/>
   <key>com.apple.security.network.server</key>
   <true/>
+  <!-- Approved desktop actions may drive other apps. -->
+  <key>com.apple.security.automation.apple-events</key>
+  <true/>
 </dict>
 </plist>

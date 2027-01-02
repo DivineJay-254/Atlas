@@ -4,7 +4,7 @@ Beta installers are unsigned on purpose, with a clear warning in the
 app, README, download doc, and release notes. No fake certificates,
 ever. Signing turns on only when real owner certificates exist as
 GitHub Actions secrets. The release workflow checks for those
-secrets and patches the build config on the runner only. The repo
+secrets, validates them with `scripts/check-signing.mjs`, and patches the build config on the runner only. Partial secret setup fails the release instead of silently shipping a build that looks signed. Signed Windows builds are verified with Authenticode and signed macOS builds with stapler validation before upload. The repo
 defaults stay unsigned, so a build with no secrets can never pick
 up a stray identity.
 
