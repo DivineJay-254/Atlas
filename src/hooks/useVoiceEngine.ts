@@ -18,6 +18,8 @@ export interface VoiceEngineState {
   waveformBars: number[];
   wakeStatusNote: string;
   toggleMic: () => void;
+  pushToTalk: () => void;
+  isVoiceSupported: boolean;
   toggleAlwaysOnWakeWord: () => void;
   muteMic: (note?: string) => void;
   unmuteMic: () => void;
@@ -55,14 +57,14 @@ export function useVoiceEngine({
   setVoicePitchHz,
 }: UseVoiceEngineOptions): VoiceEngineState {
   // Default ON unless commander says "shut up" or manually toggles mic off
-  const [isMicActive, setIsMicActive] = useState(true);
-  const [alwaysOnWakeWord, setAlwaysOnWakeWord] = useState(true);
+  const [isMicActive, setIsMicActive] = useState(false);
+  const [alwaysOnWakeWord, setAlwaysOnWakeWord] = useState(false);
   const [awakeUntil, setAwakeUntil] = useState<number>(0);
   const [interimTranscript, setInterimTranscript] = useState('');
   const [audioLevel, setAudioLevel] = useState(0);
   const [waveformBars, setWaveformBars] = useState<number[]>(DEFAULT_BARS);
   const [wakeStatusNote, setWakeStatusNote] = useState<string>(
-    'Mic live — say "Atlas ..." to command or "shut up" to mute'
+    'Push to talk ready. Tap the mic or press Alt plus Space, then speak.'
   );
 
   const recognitionRef = useRef<any>(null);
@@ -290,7 +292,7 @@ export function useVoiceEngine({
       setAwakeUntil(0);
       setInterimTranscript('');
       setWakeStatusNote(
-        note || 'Mic muted ("shut up") — tap orb or say/type "mic on" to resume'
+        note || 'Mic off. Tap the mic or press Alt plus Space to talk.'
       );
       stopListeningHardware();
     },
@@ -304,7 +306,7 @@ export function useVoiceEngine({
     setIsMicActive(true);
     setAlwaysOnWakeWord(true);
     setAwakeUntil(0);
-    setWakeStatusNote('Mic live — say "Atlas ..." to command or "shut up" to mute');
+    setWakeStatusNote('Push to talk ready. Tap the mic or press Alt plus Space, then speak.');
     startListeningHardware();
   }, [startListeningHardware]);
 
@@ -381,7 +383,7 @@ export function useVoiceEngine({
           speechStartAtRef.current = null;
           setInterimTranscript('');
           onBargeInRef.current();
-          muteMic('Mic muted ("shut up") — tap orb or say/type "mic on" to resume');
+          muteMic('Mic off. Tap the mic or press Alt plus Space to talk.');
           return;
         }
 
@@ -428,7 +430,7 @@ export function useVoiceEngine({
 
           if (SHUT_UP_RE.test(cleanFinal)) {
             onBargeInRef.current();
-            muteMic('Mic muted ("shut up") — tap orb or say/type "mic on" to resume');
+            muteMic('Mic off. Tap the mic or press Alt plus Space to talk.');
             return;
           }
 
@@ -459,7 +461,7 @@ export function useVoiceEngine({
               if (stripped.length > 0) {
                 if (SHUT_UP_RE.test(stripped)) {
                   onBargeInRef.current();
-                  muteMic('Mic muted ("shut up") — tap orb or say/type "mic on" to resume');
+                  muteMic('Mic off. Tap the mic or press Alt plus Space to talk.');
                   return;
                 }
                 if (!meetsDuration || !isMeaningfulSpeech(stripped)) {
@@ -473,7 +475,7 @@ export function useVoiceEngine({
               } else {
                 triggerBargeInIfSpeaking();
                 setAwakeUntil(Date.now() + 10_000);
-                setWakeStatusNote('Wake word "Atlas" confirmed — listening for directive...');
+                setWakeStatusNote('Atlas heard you. Listening for your command.');
               }
             } else if (Date.now() < awakeUntilRef.current) {
               if (!meetsDuration || !isMeaningfulSpeech(cleanFinal)) {
@@ -485,7 +487,7 @@ export function useVoiceEngine({
               setWakeStatusNote(`Directive captured: "${cleanFinal}"`);
               onVoiceDirectiveRef.current(cleanFinal);
             } else {
-              setWakeStatusNote('Mic live — say "Atlas ..." to command or "shut up" to mute');
+              setWakeStatusNote('Push to talk ready. Tap the mic or press Alt plus Space, then speak.');
             }
           } else {
             if (!meetsDuration || !isMeaningfulSpeech(cleanFinal)) {
@@ -530,8 +532,7 @@ export function useVoiceEngine({
       recognitionRef.current = recognition;
     }
 
-    // Auto-arm microphone immediately on startup unless suppressed
-    startListeningHardware();
+    // Instant use with privacy first. Mic stays off until push to talk or wake word is enabled.
 
     // Ensure browser audio/mic unlocks on first user gesture if pre-gesture start was blocked
     const armOnFirstGesture = () => {
@@ -551,33 +552,48 @@ export function useVoiceEngine({
 
   const toggleMic = () => {
     if (isMicActive) {
-      muteMic('Microphone off — tap orb to resume');
+      muteMic('Mic off. Tap the mic or press Alt plus Space to talk.');
     } else {
       micSuppressedByUserRef.current = false;
+      alwaysOnRef.current = false;
+      isMicActiveRef.current = true;
       setAlwaysOnWakeWord(false);
       setIsMicActive(true);
-      setWakeStatusNote('Direct voice stream active (say "shut up" anytime to mute)');
+      setWakeStatusNote('Listening. Speak now. Tap the mic again to stop.');
       startListeningHardware();
     }
   };
 
   const toggleAlwaysOnWakeWord = () => {
     if (alwaysOnWakeWord) {
-      muteMic('Wake word muted — tap orb to resume');
+      muteMic('Wake word off. Tap the mic or press Alt plus Space to talk.');
     } else {
       unmuteMic();
     }
   };
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.altKey && event.code === 'Space') {
+        event.preventDefault();
+        toggleMic();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
   return {
     isMicActive,
     alwaysOnWakeWord,
-    isAwakeWindow: alwaysOnWakeWord && Date.now() < awakeUntil,
+    isAwakeWindow: isMicActive && (!alwaysOnWakeWord || Date.now() < awakeUntil),
     interimTranscript,
     audioLevel,
     waveformBars,
     wakeStatusNote,
     toggleMic,
+    pushToTalk: toggleMic,
+    isVoiceSupported: typeof window !== 'undefined' && Boolean((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition),
     toggleAlwaysOnWakeWord,
     muteMic,
     unmuteMic,
