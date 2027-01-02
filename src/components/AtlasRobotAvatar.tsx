@@ -165,10 +165,10 @@ export const AtlasRobotAvatar: React.FC<AtlasRobotAvatarProps> = ({
         onClick={onClick}
         aria-label={
           effectiveState === 'SPEAKING'
-            ? 'Atlas is speaking — click to interrupt'
+            ? 'Atlas is speaking. Click to interrupt'
             : isMicActive
-            ? 'Atlas is listening — click to toggle microphone'
-            : 'Atlas is idle — click to activate voice'
+            ? 'Atlas is listening. Click to toggle microphone'
+            : 'Atlas is idle. Click to activate voice'
         }
         animate={{
           y: effectiveState === 'SPEAKING' ? [-4, 4, -4] : [-7, 7, -7],
