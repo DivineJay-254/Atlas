@@ -12,16 +12,20 @@
 // the Cloudflare environment. Nothing secret is stored in this file.
 
 import { routeApiRequest } from '../../api/_router.js';
+import { setCloudflareAiBinding } from '../../api/_cloudflare_ai.js';
 
 const MAX_BODY_BYTES = 12 * 1024 * 1024;
 
 export function applyCloudflareEnv(env = {}) {
+  // Workers AI binding. This is an object, never a process.env value
+  // and never a key. Signed in Atlas Cloud routes use it as the brain.
+  setCloudflareAiBinding(env?.AI);
   if (!globalThis.process) globalThis.process = {};
   if (!globalThis.process.env) globalThis.process.env = {};
   for (const [name, value] of Object.entries(env || {})) {
     // Only plain string variables belong in process.env. Cloudflare
-    // bindings such as KV namespaces are objects, and the Atlas
-    // router does not read them, so they are left alone.
+    // bindings such as KV namespaces are objects. The AI binding is
+    // handed to the router above, the rest are left alone.
     if (typeof value === 'string') globalThis.process.env[name] = value;
   }
   globalThis.process.env.ATLAS_HOSTING_PLATFORM = 'cloudflare';
