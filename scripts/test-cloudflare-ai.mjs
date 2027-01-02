@@ -26,6 +26,10 @@ const env = {
       aiCalls += 1;
       assert.equal(model, '@cf/meta/llama-3.1-8b-instruct-fast');
       assert.equal(input.messages.at(-1).content, 'Explain photosynthesis simply');
+      assert.match(input.messages[0].content, /lead with the useful answer/);
+      assert.match(input.messages[0].content, /stock phrases/);
+      assert.ok(input.max_tokens <= 900);
+      assert.ok(input.temperature >= 0.7);
       if (aiShouldFail) throw new Error('free allowance spent');
       return { response: 'Plants turn sunlight, water, and air into food and oxygen.' };
     },
