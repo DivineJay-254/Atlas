@@ -4,8 +4,8 @@
 // speak in short sentence chunks with real pauses, and clean stiff
 // template wording before anything is spoken.
 
-export const ATLAS_VOICE_VERSION = 2;
-export const ATLAS_BUILD_VERSION = '2027.01.02.2';
+export const ATLAS_VOICE_VERSION = 3;
+export const ATLAS_BUILD_VERSION = '2027.01.02.8';
 const VOICE_PREF_KEY = 'atlas.preferredVoice.v2';
 
 const NATURAL_HINTS = [

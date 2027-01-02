@@ -4,6 +4,7 @@ import os from 'os';
 import path from 'path';
 import { promisify } from 'util';
 import type { OsCapabilities } from '../types.ts';
+import { recordUndo } from './undoJournal';
 
 const execFileAsync = promisify(execFile);
 
@@ -19,6 +20,11 @@ const rollbackStack: RollbackEntry[] = [];
 const MAX_ROLLBACK = 20;
 
 function pushRollback(entry: Omit<RollbackEntry, 'id' | 'createdAt'>) {
+  recordUndo({
+    kind: entry.type === 'trash' ? 'trash' : entry.type === 'organize' ? 'organize' : 'move',
+    description: entry.description,
+    items: entry.items,
+  });
   rollbackStack.push({
     ...entry,
     id: `rb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -850,8 +856,12 @@ Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public class W {
       if (!targetPath) {
         return { status: 'blocked', error: 'Folder creation is confined to Desktop, Documents, or Downloads.' };
       }
+      const existed = fs.existsSync(targetPath);
       fs.mkdirSync(targetPath, { recursive: true });
-      return { status: 'success', action, path: targetPath, message: `Created folder at ${targetPath}.` };
+      if (!existed) {
+        recordUndo({ kind: 'create_folder', description: `Create folder ${path.basename(targetPath)}`, items: [], folder: targetPath });
+      }
+      return { status: 'success', action, path: targetPath, message: `Created folder at ${targetPath}. Say undo to remove it while it is empty.` };
     }
 
     case 'move_file': {

@@ -21,11 +21,13 @@ import {
 } from '../lib/firebase';
 import type { AtlasPermissions, AtlasUserProfile, AuthSession } from '../types';
 import { DEFAULT_PERMISSIONS } from '../types';
+import { sanitizeVoicePreference, type VoicePreference } from './kokoroVoice';
 
 export interface StoredUserSettings {
   permissions: AtlasPermissions;
   onboardingCompleted: boolean;
   safeMode: boolean;
+  voicePreference?: VoicePreference;
 }
 
 function sanitizeDisplayName(user: User): string {
@@ -105,6 +107,7 @@ export async function loadOrCreateUserSettings(
       permissions: sanitizePermissions(data.permissions),
       onboardingCompleted: Boolean(data.onboardingCompleted),
       safeMode: data.safeMode !== false,
+      voicePreference: data.voicePreference ? sanitizeVoicePreference(data.voicePreference) : undefined,
     };
   }
 
@@ -142,6 +145,7 @@ export async function saveUserSettings(
       permissions: sanitizePermissions(next.permissions),
       safeMode: Boolean(next.safeMode),
       onboardingCompleted: Boolean(next.onboardingCompleted),
+      ...(next.voicePreference ? { voicePreference: sanitizeVoicePreference(next.voicePreference) } : {}),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {

@@ -10,6 +10,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { promisify } from 'util';
+import { recordUndo } from './undoJournal';
 
 const execFileAsync = promisify(execFile);
 
@@ -88,7 +89,7 @@ export function isEmergencyStopped(): boolean {
 }
 
 export function detectPlatform() {
-  const hosted = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
+  const hosted = Boolean(process.env.VERCEL || process.env.VERCEL_ENV || process.env.CF_PAGES || process.env.CLOUDFLARE_PAGES || process.env.ATLAS_HOSTING_PLATFORM);
   const chromeOs = process.platform === 'linux' && Boolean(
     process.env.CHROMEOS || process.env.SOMMELIER_VERSION || process.env.CROS_USER_ID_HASH ||
     fs.existsSync('/dev/.cros_milestone'),
@@ -97,7 +98,7 @@ export function detectPlatform() {
   const fullControl = !hosted && !chromeOs && ['win32', 'darwin', 'linux'].includes(process.platform);
   return {
     platform,
-    osLabel: hosted ? 'Hosted (Vercel)' : chromeOs ? 'ChromeOS (Linux container)'
+    osLabel: hosted ? 'Hosted web copy' : chromeOs ? 'ChromeOS (Linux container)'
       : process.platform === 'win32' ? 'Windows'
       : process.platform === 'darwin' ? 'macOS' : 'Linux',
     hosted,
@@ -169,7 +170,7 @@ function guard(action: ComputerAction, approved: boolean): string | null {
 }
 
 async function run(file: string, args: string[], timeout = 10000): Promise<string> {
-  const { stdout } = await execFileAsync(file, args, { timeout, maxBuffer: 4 * 1024 * 1024 });
+  const { stdout } = await execFileAsync(file, args, { timeout, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
   return String(stdout || '');
 }
 
@@ -238,6 +239,7 @@ async function mouseClick(x: number, y: number, button: string) {
     return run('xdotool', ['mousemove', String(x), String(y), 'click', code]);
   }
   if (process.platform === 'darwin') {
+    if (btn === 'middle') throw new Error('Middle click is not supported on macOS in this build. Use left or right click.');
     if (!(await hasBinary('cliclick'))) throw new Error('Install cliclick on macOS for mouse control: brew install cliclick');
     return run('cliclick', [`${btn === 'right' ? 'rc' : 'c'}:${x},${y}`]);
   }
@@ -276,10 +278,20 @@ async function keyboardKey(key: string) {
   }
   if (process.platform === 'darwin') {
     const codes: Record<string, number> = { enter: 36, tab: 48, space: 49, backspace: 51, escape: 53, left: 123, right: 124, down: 125, up: 126 };
-    if (combo.length === 1 && codes[k] !== undefined) {
-      return run('osascript', ['-e', `tell application "System Events" to key code ${codes[k]}`]);
+    const mods: string[] = [];
+    if (combo.includes('cmd') || combo.includes('command') || combo.includes('super')) mods.push('command down');
+    if (combo.includes('ctrl') || combo.includes('control')) mods.push('control down');
+    if (combo.includes('alt')) mods.push('option down');
+    if (combo.includes('shift')) mods.push('shift down');
+    const main = combo[combo.length - 1];
+    const using = mods.length ? ` using {${mods.join(', ')}}` : '';
+    if (codes[main] !== undefined && combo.length - mods.length === 1) {
+      return run('osascript', ['-e', `tell application "System Events" to key code ${codes[main]}${using}`]);
     }
-    throw new Error('On macOS this build supports single special keys. Combos need a later accessibility helper.');
+    if (/^[a-z0-9]$/.test(main)) {
+      return run('osascript', ['-e', `tell application "System Events" to keystroke ${JSON.stringify(main)}${using}`]);
+    }
+    throw new Error('That key combo is not supported on macOS yet. Try a single special key or cmd plus a letter.');
   }
   const map: Record<string, string> = { enter: '{ENTER}', tab: '{TAB}', escape: '{ESC}', space: ' ', backspace: '{BACKSPACE}', delete: '{DEL}', up: '{UP}', down: '{DOWN}', left: '{LEFT}', right: '{RIGHT}', home: '{HOME}', end: '{END}', pageup: '{PGUP}', pagedown: '{PGDN}' };
   let send = '';
@@ -341,7 +353,10 @@ export function organizeApply(dirInput?: string) {
     fs.renameSync(move.from, dest);
     moved.push({ from: move.from, to: dest });
   }
-  return { dir: preview.dir, movedCount: moved.length, moved, note: 'Files moved into category folders. Nothing deleted. See audit log.' };
+  const undo = moved.length
+    ? recordUndo({ kind: 'organize', description: `Organize ${moved.length} file(s) in ${preview.dir}`, items: moved })
+    : null;
+  return { dir: preview.dir, movedCount: moved.length, moved, undoId: undo?.id, note: 'Files moved into category folders. Nothing deleted. Say undo to put them back.' };
 }
 
 export function emailDraft(args: any) {
@@ -357,6 +372,53 @@ export function emailDraft(args: any) {
   return { to, subject, body, mailto, note: 'Draft only. Atlas does not send email without your approval in your mail app.' };
 }
 
+export function validateComputerAction(action: ComputerAction, args: any = {}): { ok: true; normalized: Record<string, unknown> } {
+  if (!ACTION_TIER[action]) throw new Error(`Unknown computer action: ${action}`);
+  switch (action) {
+    case 'mouse_move': return { ok: true, normalized: { x: validCoord(args.x, 'x'), y: validCoord(args.y, 'y') } };
+    case 'mouse_click': {
+      const button = String(args.button || 'left').toLowerCase();
+      if (!['left', 'right', 'middle'].includes(button)) throw new Error('Mouse button must be left, right, or middle.');
+      return { ok: true, normalized: { x: validCoord(args.x, 'x'), y: validCoord(args.y, 'y'), button } };
+    }
+    case 'keyboard_type': {
+      const text = String(args.text || '');
+      if (!text) throw new Error('Text is required.');
+      if (text.length > 5000) throw new Error('Text is too long. Type at most 5000 characters at a time.');
+      return { ok: true, normalized: { characters: text.length } };
+    }
+    case 'keyboard_key': {
+      const k = String(args.key || '').toLowerCase().trim();
+      const combo = k.split('+').map((part) => part.trim());
+      const ok = Boolean(k) && combo.every((part) => KEY_ALLOW.has(part) || /^[a-z0-9]$/.test(part)
+        || ['ctrl', 'control', 'alt', 'shift', 'super', 'cmd', 'command'].includes(part));
+      if (!ok) throw new Error(`Key not allowed. Use one of: ${[...KEY_ALLOW].join(', ')}, or a combo like ctrl+s.`);
+      return { ok: true, normalized: { key: k } };
+    }
+    case 'open_browser': {
+      const url = String(args.url || 'https://www.google.com').trim();
+      if (!/^https?:\/\//i.test(url)) throw new Error('Browser URL must start with http:// or https://');
+      return { ok: true, normalized: { url } };
+    }
+    case 'open_app': {
+      const appName = String(args.app || args.name || '').trim();
+      if (!appName || /[;&|`$<>]/.test(appName)) throw new Error('Give a plain app name, for example code, chrome, or files.');
+      return { ok: true, normalized: { app: appName } };
+    }
+    default: return { ok: true, normalized: {} };
+  }
+}
+
+function auditDetail(action: ComputerAction, result: any): string {
+  // Never log typed text, email bodies, screenshots, or file contents.
+  if (action === 'screen_capture') return `Screen captured, ${result?.sizeKb || 0} KB. Image not logged.`;
+  if (action === 'email_draft') return 'Email draft created. Body not logged.';
+  if (action === 'keyboard_type') return `Typed ${result?.characters || 0} characters. Text not logged.`;
+  if (action === 'organize_preview') return `Previewed ${result?.count || 0} files. Nothing moved.`;
+  if (action === 'organize_apply') return `Moved ${result?.movedCount || 0} files into category folders.`;
+  return JSON.stringify(result ?? {}).slice(0, 300);
+}
+
 export async function executeComputerAction(action: ComputerAction, args: any = {}, approved = false) {
   const tier = ACTION_TIER[action];
   if (!tier) throw new Error(`Unknown computer action: ${action}`);
@@ -366,6 +428,7 @@ export async function executeComputerAction(action: ComputerAction, args: any = 
     return { status: 'blocked', action, tier, approved, message: blocked, platform: detectPlatform() };
   }
   try {
+    validateComputerAction(action, args);
     let result: any;
     switch (action) {
       case 'status': result = await computerUseStatus(); break;
@@ -392,7 +455,7 @@ export async function executeComputerAction(action: ComputerAction, args: any = 
       case 'organize_apply': result = organizeApply(args.dir || args.folder); break;
       case 'email_draft': result = emailDraft(args); break;
     }
-    recordAudit(action, tier, approved, true, JSON.stringify(result).slice(0, 300));
+    recordAudit(action, tier, approved, true, auditDetail(action, result));
     return { status: 'success', action, tier, result };
   } catch (err: any) {
     const message = String(err?.message || err);
@@ -446,7 +509,13 @@ export function cleanCsv(csv: string, options: any = {}) {
   }
   const cleaned = toCsv([header, ...rows]);
   recordAudit('data_csv_clean', 'read', true, true, `${before} rows in, ${rows.length} rows out.`);
-  return { header, rowsIn: before, rowsOut: rows.length, duplicatesRemoved, csv: cleaned };
+  const undo = recordUndo({
+    kind: 'data_csv',
+    description: `Clean CSV, ${before} rows in, ${rows.length} rows out`,
+    items: [],
+    data: { operation: 'clean', originalCsv: csv, resultCsv: cleaned },
+  });
+  return { header, rowsIn: before, rowsOut: rows.length, duplicatesRemoved, csv: cleaned, undoId: undo.id };
 }
 
 export function validateCsv(csv: string, options: any = {}) {
@@ -479,7 +548,14 @@ export function annotateQueue(csv: string, options: any = {}) {
   const header = [...parsed[0].map((h) => h.trim()), 'atlas_label', 'atlas_status'];
   const labels: string[] = Array.isArray(options.labels) ? options.labels.map(String) : [];
   const rows = parsed.slice(1).map((r) => [...r, '', 'pending']);
+  const queueCsv = toCsv([header, ...rows]);
   recordAudit('data_annotate_queue', 'read', true, true, `${rows.length} rows queued.`);
+  const undo = recordUndo({
+    kind: 'data_csv',
+    description: `Create annotation queue, ${rows.length} rows`,
+    items: [],
+    data: { operation: 'annotate', originalCsv: csv, resultCsv: queueCsv },
+  });
   return {
     header,
     rows: rows.length,
@@ -487,6 +563,7 @@ export function annotateQueue(csv: string, options: any = {}) {
     instructions: labels.length
       ? `Label each row with one of: ${labels.join(', ')}. Fill atlas_label, set atlas_status to done.`
       : 'Fill atlas_label for each row, set atlas_status to done.',
-    csv: toCsv([header, ...rows]),
+    csv: queueCsv,
+    undoId: undo.id,
   };
 }

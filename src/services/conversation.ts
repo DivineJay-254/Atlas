@@ -12,7 +12,7 @@ export type AtlasIntent =
   | 'system' | 'focus' | 'vision' | 'plan' | 'run-plan' | 'approve'
   | 'remember' | 'recall' | 'task-add' | 'task-list' | 'organize'
   | 'open' | 'email' | 'data' | 'status' | 'context' | 'retry'
-  | 'emergency-stop' | 'resume' | 'chat';
+  | 'emergency-stop' | 'resume' | 'teach' | 'reminder' | 'undo' | 'offline' | 'chat';
 
 export interface ConversationTurn { role?: string; content?: string }
 export interface ConversationContext {
@@ -61,6 +61,10 @@ const STATUS: Record<AtlasIntent, [string, string]> = {
   retry: ['Trying again', 'Retrying the last request.'],
   'emergency-stop': ['Stopping Atlas actions', 'Blocking computer actions now.'],
   resume: ['Resuming Atlas', 'Releasing the emergency stop.'],
+  teach: ['Starting teach mode', 'Preparing your lesson, example, exercise, and quiz.'],
+  reminder: ['Saving your reminder', 'Keeping it on this device. Atlas will speak up when it is time.'],
+  undo: ['Undoing that', 'Putting files or data back the way they were.'],
+  offline: ['Checking offline brain', 'Looking for Ollama on this computer.'],
   chat: ['Thinking', 'Understanding your request and preparing a reply.'],
 };
 
@@ -174,6 +178,10 @@ export function understandMessage(input: string, context?: Partial<ConversationC
       [/\b(draft|write|reply to).*\b(email|mail)\b|\bemail draft\b/, 'email', 0.88],
       [/\b(csv|spreadsheet|data tools|clean data|annotate|labelling|labeling)\b/, 'data', 0.85],
       [/\b(computer control|control status|what can you control)\b/, 'status', 0.9],
+      [/^(teach me|teach mode|lesson on|class on|tutor me|quiz me|next lesson|stop teach)/, 'teach', 0.95],
+      [/^(remind me|set a reminder|my reminders|show reminders)/, 'reminder', 0.95],
+      [/^(undo|undo that|undo last action|put it back)$/, 'undo', 0.98],
+      [/\b(offline brain|work offline|ollama|no internet)\b/, 'offline', 0.92],
       [/\b(what can you do|your skills|list skills|help)\b/, 'help', 0.9],
     ];
     for (const [re, nextIntent, score] of rules) {

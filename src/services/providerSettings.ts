@@ -31,7 +31,7 @@ export const PROVIDER_OPTIONS: Array<{
   voiceNote: string;
 }> = [
   { id: 'local', label: 'Local mode, no key, works now', defaultModel: '', needsKey: false, keyHint: '', voiceNote: 'Voice uses your browser speech. Everything local works now.' },
-  { id: 'cloud', label: 'Atlas Cloud, sign in, no key (recommended)', defaultModel: '', needsKey: false, keyHint: '', voiceNote: 'Sign in and Atlas Cloud handles the AI. No key to paste, nothing to set up.' },
+  { id: 'cloud', label: 'Atlas Cloud, free brain, sign in, no key (recommended)', defaultModel: '', needsKey: false, keyHint: '', voiceNote: 'Sign in and free Cloudflare Workers AI handles the answers. No key to paste, nothing to set up.' },
   { id: 'ollama', label: 'Ollama, on this computer, no key', defaultModel: 'llama3.1', needsKey: false, keyHint: '', voiceNote: 'Voice uses your browser speech. Answers stay on your computer.' },
   { id: 'openai', label: 'Advanced: your own OpenAI key', defaultModel: 'gpt-4o-mini', needsKey: true, keyHint: 'Paste your OpenAI API key', voiceNote: 'Provider voice when your key is present. Browser voice otherwise.' },
   { id: 'anthropic', label: 'Advanced: your own Claude key', defaultModel: 'claude-3-5-sonnet-latest', needsKey: true, keyHint: 'Paste your Claude API key', voiceNote: 'Voice uses your browser speech. Claude powers the answers.' },
@@ -46,7 +46,11 @@ const STORAGE_KEY = 'atlas.providerSettings.v1';
 export const DEFAULT_CLOUD_URL = String((import.meta as any).env?.VITE_ATLAS_CLOUD_URL || '').trim();
 
 export const DEFAULT_PROVIDER_SETTINGS: ProviderSettings = {
-  provider: DEFAULT_CLOUD_URL ? 'cloud' : 'local',
+  // Atlas Cloud is the default brain. On the hosted copy it uses the
+  // same origin signed in route, so no cloud address is needed. Local
+  // Atlas falls back to local, Ollama, or a server provider if the
+  // cloud address is not set.
+  provider: 'cloud',
   apiKey: '',
   model: '',
   baseUrl: '',
@@ -94,7 +98,7 @@ export function clearProviderSettings(): void {
 export function providerRequestSettings(settings: ProviderSettings): ProviderSettings | undefined {
   if (settings.provider === 'local') return undefined;
   if (settings.provider === 'cloud') {
-    if (!settings.cloudUrl.trim()) return undefined;
+    // Empty cloudUrl means same origin Atlas Cloud on the hosted copy.
     return { ...settings, apiKey: '', model: '', baseUrl: '', cloudUrl: settings.cloudUrl.trim(), accessCode: settings.accessCode.trim() };
   }
   const option = PROVIDER_OPTIONS.find((p) => p.id === settings.provider);
