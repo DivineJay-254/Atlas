@@ -13,3 +13,5 @@ atlas_custom_skills.json
 .atlas_trash/
 firebase-applet-config.json
 release/
+.wrangler/
+.dev.vars*

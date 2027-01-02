@@ -1,0 +1,11 @@
+# Cloudflare Pages configuration for Atlas.
+# Vercel keeps using vercel.json. This file does not affect Vercel.
+name = "atlas"
+pages_build_output_dir = "dist"
+compatibility_date = "2025-04-01"
+# The shared API router uses node:crypto and Buffer for account
+# hashing and encrypted Google tokens.
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+ATLAS_HOSTING_PLATFORM = "cloudflare"

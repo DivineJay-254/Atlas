@@ -172,6 +172,8 @@ Self hosting for one person is simpler: deploy, set the provider key and `ATLAS_
 
 On Vercel, Atlas deploys as one serverless function. `api/[...path].js` routes every hosted `/api/*` endpoint through `api/_router.js`, so the hosted copy fits the Hobby plan function limit. Installs use `npm ci` with the committed `package-lock.json` as the only lockfile, so native optional dependencies such as lightningcss resolve for the Linux build machine instead of the machine that last edited the project.
 
+Atlas also deploys to Cloudflare Pages. The static build output is `dist`, and `functions/api/[[path]].js` adapts the same `api/_router.js` for Pages Functions, so both hosts serve the same endpoints and can stay live side by side. Build settings, the environment variable names to copy from Vercel, and the Firebase and Google domain steps for the new pages.dev address are in `docs/CLOUDFLARE.md`.
+
 ## Accounts, onboarding, and everyday help
 
 Hosted Atlas requires sign in. Guest access is a limited local demo only: demo, briefing, focus timer, help, and templates on that device, with no cloud and no computer control. Local and desktop copies keep the instant start.

@@ -17,7 +17,10 @@
     "dist:win": "npm run build && electron-builder --win nsis",
     "dist:mac": "npm run build && electron-builder --mac dmg",
     "dist:linux": "npm run build && electron-builder --linux AppImage deb",
-    "cloud:health": "node -e \"fetch((process.env.ATLAS_CLOUD_URL||'http://localhost:3000')+'/api/cloud/health').then(r=>r.json()).then(x=>console.log(JSON.stringify(x,null,2))).catch(e=>{console.error(e.message);process.exit(1)})\""
+    "cloud:health": "node -e \"fetch((process.env.ATLAS_CLOUD_URL||'http://localhost:3000')+'/api/cloud/health').then(r=>r.json()).then(x=>console.log(JSON.stringify(x,null,2))).catch(e=>{console.error(e.message);process.exit(1)})\"",
+    "pages:dev": "npm run build && npx wrangler pages dev dist",
+    "pages:deploy": "npm run build && npx wrangler pages deploy dist --project-name atlas",
+    "test:cloudflare": "node scripts/test-cloudflare-adapter.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",
