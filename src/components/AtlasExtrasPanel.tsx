@@ -3,6 +3,7 @@ import { BarChart3, Languages, LayoutTemplate, Puzzle, ShieldCheck } from 'lucid
 import { t, type AtlasLanguage } from '../services/i18n';
 import type { AtlasPreferences } from '../services/preferences';
 import { TEMPLATES } from '../services/templates';
+import { CareerModesPanel } from './CareerModesPanel';
 import {
   importPlugin,
   listPlugins,
@@ -139,6 +140,8 @@ export const AtlasExtrasPanel: React.FC<Props> = ({
         </div>
         {undoResult && <p className="text-[11px] text-slate-300 leading-relaxed" role="status">{undoResult}</p>}
       </section>
+
+      <CareerModesPanel onUsePrompt={onUsePrompt} />
 
       <section className="bg-slate-900/70 border border-slate-800 rounded-xl p-3 space-y-2" aria-label={t(language, 'templates')}>
         <h3 className="text-slate-100 flex items-center gap-1.5"><LayoutTemplate className="w-3.5 h-3.5 text-cyan-400" />{t(language, 'templates')}</h3>
