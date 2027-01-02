@@ -6,8 +6,8 @@ Atlas Cloud lets anybody install Atlas, sign in, and use full AI answers without
 
 1. Deploy Atlas to a host with HTTPS, for example Vercel or a small server.
 2. In server environment variables only, set one provider and key:
-   - `ATLAS_PROVIDER=gemini` and `GEMINI_API_KEY`, or
-   - OpenAI, Anthropic, OpenRouter, or Groq equivalents.
+   - `ATLAS_PROVIDER=openai` and `OPENAI_API_KEY` (default), or
+   - Claude (`anthropic`) or OpenRouter equivalents.
 3. Set `ATLAS_CLOUD_TOKEN` to a long random secret in the server environment. Cloud endpoints fail closed without it.
 4. Put an auth gateway in front of `/api/cloud/*`. The gateway verifies the signed in user, applies per user rate limits, then forwards with the cloud token. Do not give the cloud token to end users in a public release.
 5. Set a hard billing cap and usage alerts in the provider console.
