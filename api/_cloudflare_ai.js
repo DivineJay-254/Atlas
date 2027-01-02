@@ -11,6 +11,8 @@
 // Production and Preview, then redeploy. wrangler.toml carries the
 // same binding for Wrangler and local Pages development.
 
+import { atlasSystemPrompt, compactHistory, generationSettings } from './_conversation.js';
+
 export const DEFAULT_CLOUDFLARE_AI_MODEL = '@cf/meta/llama-3.1-8b-instruct-fast';
 
 let aiBinding = null;
@@ -54,14 +56,9 @@ export function extractWorkersAiReply(result) {
 export async function cloudflareAiChat(message, title = '', history = [], contextSummary = '') {
   if (!aiBinding) return null;
   const model = cloudflareAiModel();
-  const system = `You are Atlas, a desktop AI assistant for anybody who uses the internet. Talk warmly and naturally, like a person in conversation. Use contractions and short sentences. Use the user first name naturally when provided, never use honorifics. Be clear, brief, and honest about limits. Your words may be spoken aloud, so write for the ear. This hosted copy cannot control the user's computer. Local Atlas can, with approval gates.${title ? ` The user first name is ${title}.` : ''}${contextSummary ? ` Context: ${String(contextSummary).slice(0, 1000)}` : ''}`;
-  const turns = (Array.isArray(history) ? history : [])
-    .slice(-10)
-    .filter((h) => String(h?.content || '').trim())
-    .map((h) => ({
-      role: h.role === 'assistant' ? 'assistant' : 'user',
-      content: String(h.content).slice(0, 2000),
-    }));
+  const system = atlasSystemPrompt({ title, contextSummary, hosted: true });
+  const turns = compactHistory(history);
+  const settings = generationSettings(message);
 
   let timer = null;
   try {
@@ -72,11 +69,13 @@ export async function cloudflareAiChat(message, title = '', history = [], contex
           ...turns,
           { role: 'user', content: String(message || '').slice(0, 4000) },
         ],
-        max_tokens: 1024,
-        temperature: 0.7,
+        max_tokens: settings.maxTokens,
+        temperature: settings.temperature,
+        top_p: settings.topP,
+        repetition_penalty: settings.repetitionPenalty,
       }),
       new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Atlas Cloud brain timed out.')), 35000);
+        timer = setTimeout(() => reject(new Error('Atlas Cloud brain timed out.')), settings.timeoutMs);
       }),
     ]);
     const reply = extractWorkersAiReply(result);

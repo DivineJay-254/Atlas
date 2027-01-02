@@ -1,4 +1,5 @@
 import { applySecurityHeaders, constantTimeEqual } from './_security.js';
+import { atlasSystemPrompt, compactHistory, generationSettings } from './_conversation.js';
 import { cloudflareAiChat, cloudflareAiStatus, hasCloudflareAiBinding } from './_cloudflare_ai.js';
 
 export function hostedMode() {
@@ -179,14 +180,15 @@ export async function hostedProviderChat(message, title, override = null, histor
     throw new Error(`${def.label} needs your own key in Atlas Settings on this hosted copy. Falling back to local mode.`);
   }
   if (id === 'ollama') throw new Error('Ollama runs on your own computer, so a hosted Atlas copy cannot reach it. Run Atlas locally with Ollama, or choose a cloud provider here. Falling back to local mode.');
-  const system = `You are Atlas, a desktop AI assistant for anybody who uses the internet. Talk warmly and naturally, like a person in conversation. Use contractions and short sentences. Use the user first name naturally when provided, never use honorifics. Be clear, brief, and honest about limits. Your words may be spoken aloud, so write for the ear. This hosted copy cannot control the user's computer. Local Atlas can, with approval gates.${title ? ` The user first name is ${title}.` : ''}${contextSummary ? ` Context: ${String(contextSummary).slice(0, 1000)}` : ''}`;
-  const turns = (Array.isArray(history) ? history : []).slice(-10).filter((h) => String(h?.content || '').trim()).map((h) => ({ role: h.role === 'assistant' ? 'assistant' : 'user', content: String(h.content).slice(0, 2000) }));
+  const system = atlasSystemPrompt({ title, contextSummary, hosted: true });
+  const turns = compactHistory(history);
+  const settings = generationSettings(message);
   if (id === 'anthropic') {
     const res = await fetchWithRetry(`${def.base}/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model, max_tokens: 1024, system, messages: [...turns, { role: 'user', content: message }] }),
-    });
+      body: JSON.stringify({ model, max_tokens: settings.maxTokens, temperature: settings.temperature, top_p: settings.topP, system, messages: [...turns, { role: 'user', content: message }] }),
+    }, settings.timeoutMs);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(`Provider request failed (${res.status}). Falling back to local mode.`);
     const reply = (data.content || []).filter((part) => part.type === 'text').map((part) => part.text).join('\n').trim();
@@ -196,8 +198,8 @@ export async function hostedProviderChat(message, title, override = null, histor
   const res = await fetchWithRetry(`${def.base}/chat/completions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-    body: JSON.stringify({ model, max_tokens: 1024, messages: [{ role: 'system', content: system }, ...turns, { role: 'user', content: message }] }),
-  });
+    body: JSON.stringify({ model, max_tokens: settings.maxTokens, temperature: settings.temperature, top_p: settings.topP, messages: [{ role: 'system', content: system }, ...turns, { role: 'user', content: message }] }),
+  }, settings.timeoutMs);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(`Provider request failed (${res.status}). Falling back to local mode.`);
   const reply = String(data.choices?.[0]?.message?.content || '').trim();
