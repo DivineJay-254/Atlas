@@ -147,7 +147,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated, onGuest
           </>
         )}
 
-        <div className="mt-5 flex items-center gap-2 text-[11px] font-mono text-cyan-300/80">
+        <p className="mt-4 text-[11px] text-slate-500">
+          <a href="/privacy.html" className="underline hover:text-cyan-300">Privacy Policy</a>
+          {' · '}
+          <a href="/terms.html" className="underline hover:text-cyan-300">Terms</a>
+        </p>
+
+        <div className="mt-3 flex items-center gap-2 text-[11px] font-mono text-cyan-300/80">
           <ShieldCheck className="w-3.5 h-3.5 text-cyan-400" />
           <span>{required ? 'Account required for hosted Atlas' : 'Optional cloud sync'}</span>
         </div>
