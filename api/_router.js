@@ -22,10 +22,9 @@ import { accountHashId, adminStats, recordAccountLogin, verifyProviderToken } fr
 import { hasCloudflareAiBinding } from './_cloudflare_ai.js';
 import { applySecurityHeaders, cleanString, isPlainObject, isValidEmail, rateLimit, recordAuditEvent } from './_security.js';
 import { betaStoreInfo, saveBetaFeedback, saveBetaInterest } from './_beta.js';
-import { downloadStatus, downloadTarget } from './_downloads.js';
 import { calendarList, disconnectGoogle, gmailDraft, gmailList, gmailRead, googleCallback, googleStatusFor, startGoogleConnection } from './_google.js';
 
-export const ATLAS_BUILD_VERSION = '2027.01.02.12';
+export const ATLAS_BUILD_VERSION = '2027.01.02.13';
 export const ATLAS_VOICE_VERSION = 3;
 
 
@@ -428,7 +427,6 @@ function health(req, res) {
     version: ATLAS_BUILD_VERSION, voiceVersion: ATLAS_VOICE_VERSION,
     connections: connectionStatus().providers.map((p) => ({ id: p.id, state: p.state })),
     betaStore: betaStoreInfo().store,
-    downloads: downloadStatus(),
     timestamp: new Date().toISOString(),
   });
 }
@@ -686,17 +684,6 @@ function plugins(req, res) {
   });
 }
 
-function downloadAsset(req, res, route) {
-  const asset = decodeURIComponent(route.replace(/^downloads\//, ''));
-  const target = downloadTarget(asset);
-  if (target === null) return send(res, { status: 'error', message: 'Unknown Atlas download.' }, 404);
-  if (!target) return send(res, { status: 'error', message: 'Atlas downloads are being moved to a public download home. Please check back soon.', downloads: downloadStatus() }, 503);
-  res.setHeader('Cache-Control', 'public, max-age=300');
-  res.setHeader('Location', target);
-  if (typeof res.redirect === 'function') return res.redirect(302, target);
-  res.status(302); return res.end();
-}
-
 const routes = {
   'alerts': alerts,
   'atlas/skills': atlasSkills,
@@ -792,7 +779,7 @@ export async function routeApiRequest(req, res) {
       finish(429, 'rate_limited');
       return send(res, { status: 'error', message: 'Too many requests. Please wait a moment and try again.' }, 429);
     }
-    const handler = routes[route] || (/^downloads\/[^/]+$/.test(route) ? (req2, res2) => downloadAsset(req2, res2, route) : null) || (/^memory\/context\/[^/]+$/.test(route) || /^learning\/fact\/[^/]+$/.test(route) ? hostedMemoryWrite : null);
+    const handler = routes[route] || (/^memory\/context\/[^/]+$/.test(route) || /^learning\/fact\/[^/]+$/.test(route) ? hostedMemoryWrite : null);
     if (!handler) {
       finish(404, 'unknown_route');
       return send(res, { status: 'error', error: 'Unknown Atlas API endpoint.', path: `/api/${route}` }, 404);
