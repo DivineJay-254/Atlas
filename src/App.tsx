@@ -203,6 +203,9 @@ export default function App() {
   const [latestSnapshotPreview, setLatestSnapshotPreview] = useState<string | null>(null);
   const [visionStatusNote, setVisionStatusNote] = useState<string>('');
   const [isAnalyzingVision, setIsAnalyzingVision] = useState(false);
+  const [visionSource, setVisionSource] = useState<'camera' | 'screen' | null>(null);
+  const [focusEndsAt, setFocusEndsAt] = useState<number | null>(null);
+  const [focusRemaining, setFocusRemaining] = useState(0);
 
   // Modals
   const [isTerminalOpen, setIsTerminalOpen] = useState(false);
@@ -974,6 +977,7 @@ export default function App() {
       screenVideoRef.current.srcObject = null;
     }
     setIsScreenSharing(false);
+    setVisionSource(null);
     setAutoVisionWatch(false);
     setVisionStatusNote('');
   }, []);
@@ -983,17 +987,11 @@ export default function App() {
       stopScreenShare();
       return;
     }
-
-    if (!navigator.mediaDevices?.getDisplayMedia) {
-      setVisionStatusNote('Display capture blocked. use Upload Frame.');
+    if (!navigator.mediaDevices) {
+      setVisionStatusNote('Camera is not available in this browser. Use Upload Frame.');
       return;
     }
-
-    try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: { ideal: 5, max: 15 } },
-        audio: false,
-      });
+    const startStream = async (stream: MediaStream, source: 'camera' | 'screen') => {
       screenStreamRef.current = stream;
       if (screenVideoRef.current) {
         screenVideoRef.current.srcObject = stream;
@@ -1001,10 +999,32 @@ export default function App() {
       }
       stream.getVideoTracks()[0].onended = () => stopScreenShare();
       setIsScreenSharing(true);
-      setVisionStatusNote('Live vision feed active.');
-      setTimeout(() => captureFrameFromVideo(), 400);
+      setVisionSource(source);
+      setVisionStatusNote(source === 'camera' ? 'Camera live. Tap Analyze for local vision.' : 'Screen live. Tap Analyze for local vision.');
+      setTimeout(() => {
+        const frame = captureFrameFromVideo();
+        if (frame) void analyzeScreenFrame(frame, false);
+      }, 600);
+    };
+    // Computer vision first: camera. Screen share is the fallback.
+    try {
+      if (!navigator.mediaDevices.getUserMedia) throw new Error('no camera api');
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+      await startStream(stream, 'camera');
+      return;
+    } catch (err: any) {
+      const name = err?.name || '';
+      if (name === 'NotAllowedError' || name === 'SecurityError') {
+        setVisionStatusNote('Camera permission was blocked. Allow camera for this site, or use Upload Frame.');
+        return;
+      }
+    }
+    try {
+      if (!navigator.mediaDevices.getDisplayMedia) throw new Error('no display api');
+      const stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 5, max: 15 } }, audio: false });
+      await startStream(stream, 'screen');
     } catch {
-      setVisionStatusNote('Screen share cancelled. upload a frame instead.');
+      setVisionStatusNote('Camera and screen capture were cancelled. Use Upload Frame instead.');
     }
   };
 
@@ -1027,7 +1047,7 @@ export default function App() {
         });
 
         if (!res.ok || !res.data) {
-          if (!autoMode) setVisionStatusNote(res.error || 'Vision analysis failed.');
+          if (!autoMode) setVisionStatusNote(res.error || 'Vision analysis failed. Check camera permission or upload a frame.');
           return;
         }
 
@@ -1043,7 +1063,7 @@ export default function App() {
           content: data.analysis,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
           commanderTitle,
-          modelUsed: data.modelUsed || 'gemini-4-hydrogen',
+          modelUsed: data.modelUsed || 'local-vision',
           visionSnapshot: frameDataUrl,
           isProactiveAlert: Boolean(data.isAlert),
         };
@@ -1066,6 +1086,25 @@ export default function App() {
     }, 12_000);
     return () => clearInterval(interval);
   }, [autoVisionWatch, isScreenSharing, captureFrameFromVideo, analyzeScreenFrame]);
+
+  useEffect(() => {
+    if (!focusEndsAt) return;
+    const tick = () => {
+      const left = Math.max(0, Math.round((focusEndsAt - Date.now()) / 1000));
+      setFocusRemaining(left);
+      if (left <= 0) {
+        setFocusEndsAt(null);
+        const reply = `Focus session complete, ${commanderTitle}. Take a short break.`;
+        const msgId = `focus-done-${Date.now()}`;
+        setMessages((prev) => [...prev, { id: msgId, role: 'assistant', content: reply, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), commanderTitle, modelUsed: 'Local Focus' }]);
+        if (!isAudioMutedRef.current) playSpeech(msgId, reply);
+        void safeFetchJson('/api/focus', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'stop' }) });
+      }
+    };
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [focusEndsAt, commanderTitle, playSpeech]);
 
   const handleUploadScreenshot = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1251,6 +1290,10 @@ export default function App() {
 
       const data = res.data;
       const replyText = data?.reply || `Directive processed, ${commanderTitle}.`;
+      if (data?.focus) {
+        if (data.focus.active && data.focus.endsAt) { setFocusEndsAt(Date.parse(data.focus.endsAt)); setFocusRemaining(data.focus.remainingSeconds || 0); }
+        else { setFocusEndsAt(null); setFocusRemaining(0); }
+      }
 
       const assistantMsg: Message = {
         id: `asst-${Date.now()}`,
@@ -1453,7 +1496,7 @@ export default function App() {
                 Briefing
               </button>
               <button
-                onClick={() => handleSendDirective('Activate Work Protocol')}
+                onClick={() => handleSendDirective(focusEndsAt ? 'Stop focus' : 'Activate Work Protocol')}
                 className="px-2.5 py-1 rounded-lg bg-sky-950/50 hover:bg-sky-900/60 border border-sky-500/35 text-sky-200 cursor-pointer whitespace-nowrap shrink-0"
               >
                 Work Focus
@@ -1941,7 +1984,7 @@ export default function App() {
           : 'min-h-screen w-full obsidian-grid-canvas flex flex-col justify-between relative overflow-x-hidden'
       }
     >
-      <video ref={screenVideoRef} className="hidden" muted playsInline />
+      <video ref={screenVideoRef} muted playsInline className={isScreenSharing ? 'fixed bottom-24 right-4 z-50 w-56 max-w-[60vw] rounded-2xl border border-cyan-400/50 shadow-2xl bg-black' : 'hidden'} />
       <input
         ref={fileInputRef}
         type="file"
@@ -2463,11 +2506,11 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => handleSendDirective('Activate Work Protocol')}
+                onClick={() => handleSendDirective(focusEndsAt ? 'Stop focus' : 'Activate Work Protocol')}
                 className="px-3.5 py-1.5 rounded-xl glass-pill-control text-xs text-slate-200 hover:text-cyan-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
               >
                 <AppWindow className="w-3.5 h-3.5 text-cyan-400" />
-                <span>Work Focus</span>
+                <span>{focusEndsAt ? `Focus ${Math.floor(focusRemaining / 60)}:${String(focusRemaining % 60).padStart(2, '0')} Stop` : 'Work Focus'}</span>
               </button>
 
               <button
@@ -2485,7 +2528,7 @@ export default function App() {
                 ) : (
                   <Monitor className="w-3.5 h-3.5 text-cyan-400" />
                 )}
-                <span>{isAnalyzingVision ? 'Scanning...' : isScreenSharing ? 'Analyze Screen' : 'Screen Vision'}</span>
+                <span>{isAnalyzingVision ? 'Scanning...' : isScreenSharing ? 'Analyze Vision' : 'Computer Vision'}</span>
               </button>
 
               <button
