@@ -314,3 +314,106 @@ export async function testProvider(id: ProviderId, override?: ProviderOverride):
     message: `${def.label} key works, model ${out.model}. Save locally to use it. Your key stays in your browser.`,
   };
 }
+
+// Screen vision through any configured provider, not only Gemini.
+// Vision capable defaults can be changed with ATLAS_VISION_MODEL or a
+// provider specific vision model environment variable. If the chosen
+// model cannot see images, Atlas reports that honestly and the caller
+// falls back to local capture confirmation.
+export interface VisionInput {
+  imageBase64: string;
+  mimeType: string;
+  prompt: string;
+}
+
+const VISION_DEFAULTS: Record<string, string> = {
+  gemini: 'gemini-2.5-flash',
+  openai: 'gpt-4o-mini',
+  anthropic: 'claude-3-5-sonnet-latest',
+  openrouter: 'openai/gpt-4o-mini',
+  groq: 'meta-llama/llama-4-scout-17b-16e-instruct',
+  ollama: 'llava',
+};
+
+export function visionModel(id: ProviderId): string {
+  const def = providerDef(id);
+  if (!def) return 'local-vision';
+  return env('ATLAS_VISION_MODEL') || env(`${def.id.toUpperCase()}_VISION_MODEL`) || VISION_DEFAULTS[id] || providerModel(id);
+}
+
+export async function analyzeImageWithProvider(
+  id: ProviderId,
+  input: VisionInput,
+  override?: ProviderOverride,
+): Promise<{ analysis: string; provider: ProviderId; model: string }> {
+  const def = providerDef(id);
+  if (!def || id === 'local') throw new Error('No vision provider is configured. Atlas can still confirm capture locally.');
+  const key = overrideKey(def, override);
+  if (def.keyEnv && !key) throw new Error(`${def.label} vision needs a key in Settings or the server environment.`);
+  const model = String(override?.model || '').trim().slice(0, 200) || visionModel(id);
+  const baseUrl = overrideBaseUrl(def, override);
+  const cleanBase64 = input.imageBase64.replace(/^data:image\/\w+;base64,/, '');
+
+  if (id === 'gemini') {
+    const data = await fetchJson(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [
+            { inlineData: { mimeType: input.mimeType, data: cleanBase64 } },
+            { text: input.prompt },
+          ] }],
+          generationConfig: { maxOutputTokens: 700 },
+        }),
+      },
+    );
+    const analysis = (data?.candidates?.[0]?.content?.parts || []).map((part: any) => part?.text || '').join('\n').trim();
+    if (!analysis) throw new Error('Gemini vision returned an empty analysis.');
+    return { analysis, provider: id, model };
+  }
+
+  if (def.kind === 'anthropic') {
+    const data = await fetchJson(`${baseUrl.replace(/\/$/, '')}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({
+        model,
+        max_tokens: 700,
+        messages: [{ role: 'user', content: [
+          { type: 'image', source: { type: 'base64', media_type: input.mimeType, data: cleanBase64 } },
+          { type: 'text', text: input.prompt },
+        ] }],
+      }),
+    });
+    const analysis = Array.isArray(data?.content)
+      ? data.content.filter((part: any) => part?.type === 'text').map((part: any) => part.text).join('\n').trim()
+      : '';
+    if (!analysis) throw new Error('Anthropic vision returned an empty analysis.');
+    return { analysis, provider: id, model };
+  }
+
+  // OpenAI, OpenRouter, Groq, and Ollama use the OpenAI image format.
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (key) headers.Authorization = `Bearer ${key}`;
+  if (id === 'openrouter') {
+    headers['HTTP-Referer'] = env('OPENROUTER_SITE_URL') || 'http://localhost:3000';
+    headers['X-Title'] = 'Atlas';
+  }
+  const data = await fetchJson(`${baseUrl.replace(/\/$/, '')}/chat/completions`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      model,
+      max_tokens: 700,
+      messages: [{ role: 'user', content: [
+        { type: 'text', text: input.prompt },
+        { type: 'image_url', image_url: { url: `data:${input.mimeType};base64,${cleanBase64}` } },
+      ] }],
+    }),
+  });
+  const analysis = String(data?.choices?.[0]?.message?.content || '').trim();
+  if (!analysis) throw new Error(`${def.label} vision returned an empty analysis. Check that model ${model} can see images.`);
+  return { analysis, provider: id, model };
+}
