@@ -1,8 +1,11 @@
+import { applySecurityHeaders, constantTimeEqual } from './_security.js';
+
 export function hostedMode() {
   return String(process.env.ATLAS_HOSTING_PLATFORM || '').trim().toLowerCase() === 'cloudflare' ? 'cloudflare' : 'vercel';
 }
 
 export function send(res, body, status = 200) {
+  applySecurityHeaders(res);
   res.setHeader('Cache-Control', 'no-store');
   res.status(status).json(body);
 }
@@ -141,16 +144,24 @@ export function hostedProviderStatus() {
     })),
   };
 }
-export async function hostedProviderChat(message, title, override = null, history = [], contextSummary = '') {
+export async function hostedProviderChat(message, title, override = null, history = [], contextSummary = '', options = {}) {
   const aliases = { claude: 'anthropic' };
   const requested = override?.provider ? (aliases[String(override.provider).toLowerCase()] || String(override.provider).toLowerCase()) : null;
   const status = hostedProviderStatus();
   const id = requested && HOSTED_PROVIDERS[requested] ? requested : status.selected;
   if (id === 'local') return null;
   const def = HOSTED_PROVIDERS[id];
-  const key = String(override?.apiKey || '').trim().slice(0, 500) || (def.keyEnv ? envOf(def.keyEnv) : '');
+  // A public request must never spend the publisher server key.
+  // Server keys are used only when an already authorized Atlas
+  // Cloud route passes allowServerKey. A bring your own key request
+  // uses that key only, with no silent fallback to the server key.
+  const ownKey = String(override?.apiKey || '').trim().slice(0, 500);
+  const key = ownKey || (options.allowServerKey === true && def.keyEnv ? envOf(def.keyEnv) : '');
   const model = String(override?.model || '').trim().slice(0, 200) || envOf('ATLAS_MODEL') || envOf(def.modelEnv) || def.def;
-  if (def.keyEnv && !key) throw new Error(`${def.label} is selected but no key was provided. Paste your key in Atlas Settings, or set ${def.keyEnv} in the server environment. Falling back to local mode.`);
+  if (def.keyEnv && !key) {
+    if (!override) return null;
+    throw new Error(`${def.label} needs your own key in Atlas Settings on this hosted copy. Falling back to local mode.`);
+  }
   if (id === 'ollama') throw new Error('Ollama runs on your own computer, so a hosted Atlas copy cannot reach it. Run Atlas locally with Ollama, or choose a cloud provider here. Falling back to local mode.');
   const system = `You are Atlas, a desktop AI assistant for anybody who uses the internet. Talk warmly and naturally, like a person in conversation. Use contractions and short sentences. Use the user first name naturally when provided, never use honorifics. Be clear, brief, and honest about limits. Your words may be spoken aloud, so write for the ear. This hosted copy cannot control the user's computer. Local Atlas can, with approval gates.${title ? ` The user first name is ${title}.` : ''}${contextSummary ? ` Context: ${String(contextSummary).slice(0, 1000)}` : ''}`;
   const turns = (Array.isArray(history) ? history : []).slice(-10).filter((h) => String(h?.content || '').trim()).map((h) => ({ role: h.role === 'assistant' ? 'assistant' : 'user', content: String(h.content).slice(0, 2000) }));
@@ -186,7 +197,7 @@ export function cloudAuthorized(req) {
   if (!expected) return false;
   const bearer = String(req.headers?.authorization || '').replace(/^Bearer\s+/i, '').trim();
   const header = String(req.headers?.['x-atlas-cloud-token'] || '').trim();
-  return bearer === expected || header === expected;
+  return constantTimeEqual(bearer, expected) || constantTimeEqual(header, expected);
 }
 export async function cloudProxy(pathname, settings, body) {
   const raw = String(settings?.cloudUrl || envOf('ATLAS_CLOUD_URL') || '').trim().replace(/\/$/, '');
@@ -242,7 +253,7 @@ export function betaInfo() {
 
 // Vision through any hosted provider with a server key or a bring your
 // own key sent for this request only.
-export async function hostedProviderVision({ imageBase64, mimeType, prompt, override = null }) {
+export async function hostedProviderVision({ imageBase64, mimeType, prompt, override = null, allowServerKey = false }) {
   const aliases = { claude: 'anthropic' };
   const requested = override?.provider ? (aliases[String(override.provider).toLowerCase()] || String(override.provider).toLowerCase()) : null;
   const status = hostedProviderStatus();
@@ -250,8 +261,12 @@ export async function hostedProviderVision({ imageBase64, mimeType, prompt, over
   if (id === 'local') return null;
   if (id === 'ollama') throw new Error('Ollama vision runs on your own computer. Run Atlas locally with a vision model such as llava.');
   const def = HOSTED_PROVIDERS[id];
-  const key = String(override?.apiKey || '').trim().slice(0, 500) || (def.keyEnv ? envOf(def.keyEnv) : '');
-  if (def.keyEnv && !key) throw new Error(`${def.label} vision needs a key in Settings or the server environment.`);
+  const ownKey = String(override?.apiKey || '').trim().slice(0, 500);
+  const key = ownKey || (allowServerKey === true && def.keyEnv ? envOf(def.keyEnv) : '');
+  if (def.keyEnv && !key) {
+    if (!override) return null;
+    throw new Error(`${def.label} vision needs your own key in Atlas Settings on this hosted copy.`);
+  }
   const visionDefaults = { openai: 'gpt-4o-mini', anthropic: 'claude-3-5-sonnet-latest', openrouter: 'openai/gpt-4o-mini' };
   const model = envOf('ATLAS_VISION_MODEL') || visionDefaults[id] || def.def;
   const base64 = String(imageBase64 || '').replace(/^data:image\/\w+;base64,/, '');

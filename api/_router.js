@@ -19,6 +19,7 @@ import {
   normalizeSpeech, send,
 } from './_lib.js';
 import { adminStats, recordAccountLogin } from './_accounts.js';
+import { applySecurityHeaders, cleanString, isPlainObject, isValidEmail, rateLimit, recordAuditEvent } from './_security.js';
 import { calendarList, disconnectGoogle, gmailDraft, gmailList, gmailRead, googleCallback, googleStatusFor, startGoogleConnection } from './_google.js';
 
 export const ATLAS_BUILD_VERSION = '2027.01.02.2';
@@ -42,8 +43,9 @@ function beta(req, res) { send(res, betaInfo()); }
 // /api/beta/interest
 function betaInterest(req, res) {
   if (req.method !== 'POST') return send(res, { error: 'POST required' }, 405);
-  const email = String(req.body?.email || '').trim();
-  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return send(res, { status: 'error', message: 'That email address does not look valid.' }, 400);
+  const email = cleanString(req.body?.email, 254);
+  if (email && !isValidEmail(email)) return send(res, { status: 'error', message: 'That email address does not look valid.' }, 400);
+  if (cleanString(req.body?.name, 200).length > 120) return send(res, { status: 'error', message: 'That name is too long.' }, 400);
   send(res, { status: 'success', hosted: true, message: 'Beta interest received in this hosted copy. Run Atlas locally to keep your beta record and feedback lessons on your computer.' });
 }
 
@@ -59,7 +61,9 @@ function morningBriefing(req, res) {
 async function chat(req, res) {
   if (req.method !== 'POST') return send(res, { error: 'POST required' }, 405);
   const startedAt = Date.now();
-  const original = String(req.body?.originalMessage || req.body?.message || '');
+  if (typeof req.body?.message !== 'string' || !req.body.message.trim()) return send(res, { status: 'error', message: 'Message required.' }, 400);
+  if (req.body.message.length > 4000) return send(res, { status: 'error', message: 'That message is too long. Please shorten it and try again.' }, 413);
+  const original = String(req.body?.originalMessage || req.body?.message || '').slice(0, 4000);
   const text = normalizeSpeech(String(req.body?.message || ''));
   const lower = text.toLowerCase();
   const title = String(req.body?.userFirstName || '').trim().slice(0, 40);
@@ -125,7 +129,7 @@ async function cloudChat(req, res) {
   if (status.selected === 'local') return send(res, { status: 'error', message: 'Atlas Cloud has no AI provider configured on the server yet.' }, 503);
   try {
     const title = String(req.body?.userFirstName || '').trim().slice(0, 40);
-    const out = await hostedProviderChat(message, title);
+    const out = await hostedProviderChat(message, title, null, [], '', { allowServerKey: true });
     if (!out) return send(res, { status: 'error', message: 'Atlas Cloud has no AI provider configured on the server yet.' }, 503);
     return send(res, { status: 'success', reply: out.reply, modelUsed: `${out.provider}:${out.model}`, provider: 'cloud' });
   } catch (err) {
@@ -160,6 +164,7 @@ async function cloudTts(req, res) {
     userFirstName: req.body?.userFirstName,
     providerSettings: provider === 'openai' ? { provider: 'openai' } : undefined,
   };
+  req._allowServerKey = true;
   return ttsSpeak(req, res);
 }
 
@@ -230,6 +235,12 @@ function demoRun(req, res) { send(res, demoResult()); }
 
 // /api/focus
 function focus(req, res) {
+  if (req.method === 'POST') {
+    const action = String(req.body?.action || 'start').toLowerCase();
+    if (!['start', 'stop', 'status'].includes(action)) return send(res, { status: 'error', message: 'Focus action must be start, stop, or status.' }, 400);
+    const minutes = Number(req.body?.durationMinutes ?? req.body?.minutes ?? 25);
+    if (!Number.isFinite(minutes) || minutes < 1 || minutes > 180) return send(res, { status: 'error', message: 'Focus time must be between 1 and 180 minutes.' }, 400);
+  }
   const focus = req.method === 'POST' ? focusFrom(req.body || {}) : focusFrom({ action: 'status' });
   send(res, { status: 'success', mode: hostedMode(), focus, message: focus.active ? `Focus timer started for ${focus.durationMinutes} minutes.` : 'Focus timer stopped.' });
 }
@@ -258,7 +269,8 @@ function learningFeedback(req, res) {
   if (req.method !== 'POST') return send(res, { error: 'POST required' }, 405);
   const text = String(req.body?.text || '').trim().slice(0, 1000);
   if (!text) return send(res, { status: 'error', message: 'Tell Atlas what worked, what failed, or what to remember.' }, 400);
-  send(res, { status: 'success', hosted: true, entry: { kind: String(req.body?.kind || 'idea'), text, createdAt: new Date().toISOString() }, message: 'Feedback received. Run Atlas locally for persistent lessons that improve future answers.' });
+  const kind = ['idea', 'worked', 'failed', 'remember', 'rating'].includes(String(req.body?.kind || 'idea')) ? String(req.body?.kind || 'idea') : 'idea';
+  send(res, { status: 'success', hosted: true, entry: { kind, text, createdAt: new Date().toISOString() }, message: 'Feedback received. Run Atlas locally for persistent lessons that improve future answers.' });
 }
 
 
@@ -284,6 +296,7 @@ function providers(req, res) { send(res, { status: 'success', mode: hostedMode()
 async function providersTest(req, res) {
   if (req.method !== 'POST') return send(res, { error: 'POST required' }, 405);
   const provider = String(req.body?.provider || '').toLowerCase();
+  if (!['local', 'cloud', 'openai', 'anthropic', 'claude', 'openrouter', 'ollama'].includes(provider)) return send(res, { status: 'error', ok: false, message: 'Choose a provider first.' }, 400);
   try {
     if (provider === 'local') return send(res, { status: 'success', ok: true, provider: 'local', message: 'Local mode works with no key. Voice uses your browser speech.' });
     if (provider === 'cloud') {
@@ -331,7 +344,7 @@ async function ttsSpeak(req, res) {
       }
     }
     const openAiKey = provider === 'openai'
-      ? String(settings.apiKey || '').trim() || String(process.env.OPENAI_API_KEY || '').trim()
+      ? String(settings.apiKey || '').trim().slice(0, 500) || (req._allowServerKey === true ? String(process.env.OPENAI_API_KEY || '').trim() : '')
       : '';
     if (openAiKey) {
       const speech = await fetch('https://api.openai.com/v1/audio/speech', {
@@ -370,9 +383,12 @@ function dimensions(buf, mime) {
 async function visionAnalyze(req, res) {
   if (req.method !== 'POST') return send(res, { error: 'POST required' }, 405);
   const raw = String(req.body?.imageBase64 || '');
-  const mime = String(req.body?.mimeType || (raw.match(/^data:([^;]+)/)?.[1]) || 'image/jpeg');
+  if (raw.length > 12 * 1024 * 1024) return send(res, { error: 'That image is too large. Please capture a smaller frame.' }, 413);
+  const mime = String(req.body?.mimeType || (raw.match(/^data:([^;]+)/)?.[1]) || 'image/jpeg').toLowerCase();
+  if (!['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif'].includes(mime)) return send(res, { error: 'That image type is not supported. Use PNG, JPEG, WebP, or GIF.' }, 415);
   const base64 = raw.includes(',') ? raw.split(',').pop() : raw;
   if (!base64) return send(res, { error: 'No image received. Capture or upload a frame first.' }, 400);
+  if (!/^[A-Za-z0-9+/=\s]+$/.test(base64)) return send(res, { error: 'That image data could not be read. Please capture it again.' }, 400);
   const buf = Buffer.from(base64, 'base64');
   const dim = dimensions(buf, mime);
   const sizeKb = Math.max(1, Math.round(buf.length / 1024));
@@ -506,11 +522,49 @@ function requestRoute(req) {
   return String(param || '').replace(/^\/+|\/+$/g, '');
 }
 
+const RATE_RULES = [
+  [/^(auth\/|admin\/|connections\/google\/(start|disconnect)|cloud\/|providers\/test)/, 'strict', 30, 60_000],
+  [/^(chat|tts\/speak|vision\/analyze|beta\/interest|learning\/feedback)/, 'work', 60, 60_000],
+  [/.*/, 'general', 240, 60_000],
+];
+
 export async function routeApiRequest(req, res) {
+  const startedAt = Date.now();
   const route = requestRoute(req);
-  const handler = routes[route];
-  if (!handler) {
-    return send(res, { status: 'error', error: 'Unknown Atlas API endpoint.', path: `/api/${route}` }, 404);
+  const method = String(req.method || 'GET').toUpperCase();
+  applySecurityHeaders(res);
+  const finish = (status, outcome) => recordAuditEvent({ route, method, status, durationMs: Date.now() - startedAt, outcome });
+  try {
+    if (!['GET', 'POST', 'HEAD'].includes(method)) {
+      finish(405, 'method_not_allowed');
+      return send(res, { status: 'error', message: 'That method is not allowed here.' }, 405);
+    }
+    if (method === 'POST' && req.body !== undefined && req.body !== null && !isPlainObject(req.body)) {
+      finish(400, 'invalid_body');
+      return send(res, { status: 'error', message: 'Request body must be a JSON object.' }, 400);
+    }
+    const [, bucket, limit, windowMs] = RATE_RULES.find(([pattern]) => pattern.test(route));
+    const gate = rateLimit(req, bucket, limit, windowMs);
+    if (!gate.allowed) {
+      res.setHeader('Retry-After', String(gate.retryAfterSeconds));
+      finish(429, 'rate_limited');
+      return send(res, { status: 'error', message: 'Too many requests. Please wait a moment and try again.' }, 429);
+    }
+    const handler = routes[route];
+    if (!handler) {
+      finish(404, 'unknown_route');
+      return send(res, { status: 'error', error: 'Unknown Atlas API endpoint.', path: `/api/${route}` }, 404);
+    }
+    const out = await handler(req, res);
+    finish(Number(res.statusCode) || 200, 'handled');
+    return out;
+  } catch (err) {
+    // Crash recovery at the edge. Log only the route and error name,
+    // never the body or any secret. The person gets a calm retry
+    // message instead of a stack trace or a dead page.
+    console.error('Atlas API error', { route, method, error: String(err?.name || 'Error') });
+    finish(500, 'recovered_error');
+    if (res.headersSent || res.ended) return undefined;
+    return send(res, { status: 'error', message: 'Atlas hit a problem and recovered. Please try that again.' }, 500);
   }
-  return handler(req, res);
 }
