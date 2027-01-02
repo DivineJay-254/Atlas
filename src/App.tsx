@@ -1845,6 +1845,7 @@ export default function App() {
       handleVoiceDirectiveRef.current(transcript);
     }, []),
     onBargeIn: handleBargeIn,
+    getSpeakingText: useCallback(() => currentSpokenTextRef.current, []),
     setVoicePitchHz,
   });
 
