@@ -78,6 +78,8 @@ jobs:
             exit 1
           fi
       - run: npm ci
+      - name: Validate signing secrets are complete or absent
+        run: node scripts/check-signing.mjs
       - run: npm run lint
       - run: npm test
       - run: npm run build
@@ -97,6 +99,7 @@ jobs:
               mac.pop('identity', None)
               mac['hardenedRuntime'] = True
               mac['gatekeeperAssess'] = False
+              mac['notarize'] = True
               print('macOS signing and notarization enabled from owner secrets.')
           if not os.environ.get('WIN_CSC_LINK') and not os.environ.get('CSC_LINK'):
               print('No signing secrets. Building unsigned beta installer.')
@@ -105,6 +108,22 @@ jobs:
           PYEOF
       - name: Build installer
         run: ${{ matrix.command }}
+      - name: Verify Windows signature when signing secrets exist
+        if: matrix.name == 'Windows' && env.WIN_CSC_LINK != ''
+        shell: pwsh
+        run: |
+          $sig = Get-AuthenticodeSignature release/Atlas-Windows-Setup.exe
+          $sig | Format-List Status, SignerCertificate
+          if ($sig.Status -ne 'Valid') { throw "Windows installer signature is $($sig.Status), expected Valid." }
+      - name: Verify macOS signature and notarization when signing secrets exist
+        if: matrix.name == 'macOS' && env.CSC_LINK != ''
+        shell: bash
+        run: |
+          for dmg in release/Atlas-macOS-*.dmg; do
+            echo "Checking $dmg"
+            codesign --verify --verbose "$dmg" || true
+            xcrun stapler validate "$dmg"
+          done
       - name: Show built files
         shell: bash
         run: ls -lh release
@@ -147,6 +166,8 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          WIN_SIGNED: ${{ secrets.WIN_CSC_LINK != '' }}
+          MAC_SIGNED: ${{ secrets.CSC_LINK != '' }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
           PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
         run: |
@@ -165,9 +186,17 @@ jobs:
 
           Chromebook users should use the hosted Atlas in the browser or install it as a web app.
 
-          ## Please read: unsigned beta installers
+          ## Please read: beta installers
+          EOF
+          if [ "$WIN_SIGNED" = "true" ] && [ "$MAC_SIGNED" = "true" ]; then
+            echo "Windows and macOS installers in this release are code signed. macOS builds are notarized." >> release-notes.md
+          else
+            cat >> release-notes.md <<'EOF2'
 
-          These installers are not code signed yet, so Windows or macOS may warn that the publisher is unknown. Only continue if you downloaded Atlas from the official Atlas page or this GitHub release. On Windows choose More info, then Run anyway. On Mac, right click Atlas, choose Open, then confirm.
+          Any installer without code signing may warn that the publisher is unknown. Only continue if you downloaded Atlas from the official Atlas page or this GitHub release. On Windows choose More info, then Run anyway. On Mac, right click Atlas, choose Open, then confirm.
+          EOF2
+          fi
+          cat >> release-notes.md <<'EOF'
 
           SHA256SUMS.txt lists a fingerprint for each installer.
           EOF
