@@ -24,6 +24,17 @@ const env = {
   AI: {
     run: async (model, input) => {
       aiCalls += 1;
+      if (input.stream) {
+        const encoder = new TextEncoder();
+        return new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode('data: {"response":"Plants turn sunlight "}\n\n'));
+            controller.enqueue(encoder.encode('data: {"response":"into food."}\n\n'));
+            controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+            controller.close();
+          },
+        });
+      }
       assert.equal(model, '@cf/meta/llama-3.1-8b-instruct-fast');
       assert.equal(input.messages.at(-1).content, 'Explain photosynthesis simply');
       assert.match(input.messages[0].content, /lead with the useful answer/);
@@ -76,6 +87,18 @@ assert.match(chatBody.modelUsed, /^cloudflare:@cf\/meta\/llama/);
 assert.equal(aiCalls, 1);
 console.log('signed in chat ok, Workers AI answered');
 
+// Streaming signed in chat emits deltas before the done event.
+resetRateLimitsForTests();
+const streamed = await call('/api/chat', { ...signedInBody, stream: true }, { path: ['chat'] });
+assert.equal(streamed.status, 200);
+assert.match(streamed.headers.get('content-type') || '', /text\/event-stream/);
+const streamedText = await streamed.text();
+assert.match(streamedText, /event: delta/);
+assert.match(streamedText, /Plants turn sunlight/);
+assert.match(streamedText, /event: done/);
+assert.ok(streamedText.indexOf('event: delta') < streamedText.indexOf('event: done'));
+console.log('streaming ok, deltas before done');
+
 // Guest cannot spend the free brain and falls back to local mode.
 resetRateLimitsForTests();
 const guest = await call('/api/chat', {
@@ -86,7 +109,7 @@ assert.equal(guest.status, 200);
 const guestBody = await guest.json();
 assert.equal(guestBody.modelUsed, 'local-mode');
 assert.match(guestBody.reply, /Sign in to use Atlas Cloud/);
-assert.equal(aiCalls, 1);
+assert.equal(aiCalls, 2);
 console.log('guest blocked ok, local fallback, no AI spend');
 
 // Workers AI failure falls back to a configured OpenRouter server key.
