@@ -14,7 +14,7 @@
 
 import {
   betaInfo, briefing, cloudAuthorized, cloudProxy, connectionStatus,
-  demoResult, focusFrom, hostedMode, hostedNote, hostedProviderChat,
+  demoResult, focusFrom, hostedMode, hostedNote, hostedProviderChat, hostedProviderChatStream,
   hostedProviderStatus, hostedProviderVision, hostedSkills, hostedSystem,
   normalizeSpeech, send,
 } from './_lib.js';
@@ -115,6 +115,63 @@ async function signedInCloudChat(req, settings, message, title, history, context
   throw error;
 }
 
+// Streaming version of signedInCloudChat. Auth and rate limits are
+// checked before the first delta, and provider fallback only happens
+// before any text has been yielded, so a reply never restarts midway.
+async function* signedInCloudChatStream(req, settings, message, title, history, contextSummary) {
+  const token = String(settings?.authToken || req.body?.authToken || '').trim();
+  const authReq = {
+    headers: { ...(req.headers || {}), ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: req.body || {},
+  };
+  const identity = await verifyProviderToken(authReq);
+  if (!identity.ok || identity.admin) {
+    const error = new Error('Sign in to use Atlas Cloud. Local mode still works without sign in.');
+    error.status = 401;
+    throw error;
+  }
+  const userKey = accountHashId(identity.provider, identity.subject);
+  const limitReq = { headers: { 'cf-connecting-ip': userKey } };
+  const minute = rateLimit(limitReq, 'cloud-user-minute', 20, 60_000);
+  const day = rateLimit(limitReq, 'cloud-user-day', 300, 24 * 60 * 60_000);
+  if (!minute.allowed || !day.allowed) {
+    const error = new Error('Atlas Cloud is taking a short break for your account. Please wait a moment, or use local mode.');
+    error.status = 429;
+    error.retryAfterSeconds = Math.max(minute.retryAfterSeconds, day.retryAfterSeconds);
+    throw error;
+  }
+  let cloudflareError = null;
+  if (hasCloudflareAiBinding()) {
+    let yielded = false;
+    try {
+      for await (const part of hostedProviderChatStream(message, title, { provider: 'cloudflare' }, history, contextSummary, { allowServerKey: true })) {
+        yielded = true;
+        yield part;
+      }
+      if (yielded) return;
+    } catch (err) {
+      if (yielded) throw err;
+      cloudflareError = err;
+    }
+  }
+  const fallbackId = ['openrouter', 'openai', 'anthropic'].find((id) => {
+    const envName = id === 'openrouter' ? 'OPENROUTER_API_KEY' : id === 'openai' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY';
+    return Boolean(String(process.env[envName] || '').trim());
+  });
+  if (fallbackId) {
+    let yielded = false;
+    for await (const part of hostedProviderChatStream(message, title, { provider: fallbackId }, history, contextSummary, { allowServerKey: true })) {
+      yielded = true;
+      yield { ...part, fallbackFrom: cloudflareError ? 'cloudflare' : undefined };
+    }
+    if (yielded) return;
+  }
+  if (cloudflareError) throw cloudflareError;
+  const error = new Error('Atlas Cloud brain is not set up on this deployment yet. Add the Workers AI binding named AI in Cloudflare Pages, then redeploy. Local mode still works.');
+  error.status = 503;
+  throw error;
+}
+
 // /api/chat
 async function chat(req, res) {
   if (req.method !== 'POST') return send(res, { error: 'POST required' }, 405);
@@ -127,12 +184,31 @@ async function chat(req, res) {
   const title = String(req.body?.userFirstName || '').trim().slice(0, 40);
   const history = Array.isArray(req.body?.history) ? req.body.history.slice(-10) : [];
   const contextSummary = String(req.body?.context?.summary || '').slice(0, 1000);
-  const done = (payload) => send(res, {
-    ...payload,
-    understoodAs: text,
-    context: { summary: contextSummary },
-    workingStatus: { label: 'Done', elapsedMs: Date.now() - startedAt },
-  });
+  const wantsStream = req.body?.stream === true;
+  let streamOpen = false;
+  const emitStream = (event, data) => {
+    if (!streamOpen) {
+      streamOpen = true;
+      res.status(200);
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Accel-Buffering', 'no');
+    }
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+  const done = (payload) => {
+    const full = {
+      ...payload,
+      understoodAs: text,
+      context: { summary: contextSummary },
+      workingStatus: { label: 'Done', elapsedMs: Date.now() - startedAt },
+    };
+    if (wantsStream) {
+      emitStream('done', full);
+      return res.end();
+    }
+    return send(res, full);
+  };
 
   if (/^(hi|hello|hey)\b/.test(lower)) { const greetings = [`Hey${title ? ` ${title}` : ''}, good to see you. What are we doing today?`, `Hey${title ? ` ${title}` : ''}, I'm glad you're here. What can I help with?`, `Hi${title ? ` ${title}` : ''}, good to see you again. What's on your mind?`]; return done({ reply: greetings[new Date().getDate() % greetings.length], toolCalls: [], modelUsed: 'local-mode' }); }
   if (/^(thank you|thanks)\b/.test(lower)) return done({ reply: `You're welcome. What's next? I'm happy to keep going.`, toolCalls: [], modelUsed: 'local-mode' });
@@ -158,6 +234,8 @@ async function chat(req, res) {
 
   if (/(email|gmail|inbox|calendar|schedule|appointment)/.test(lower)) return done({ reply: `I can help with that once Google is connected. Open Settings, then Email and calendar, and tap Connect Google. I can read your Gmail and Calendar and create drafts for your review. I never send mail or change events without your approval.`, toolCalls: [], modelUsed: 'local-mode' });
   let providerNote = '';
+  let streamedReply = '';
+  let streamedMeta = null;
   try {
     const settings = req.body?.providerSettings;
     const wantsCloud = String(settings?.provider || '').toLowerCase() === 'cloud'
@@ -167,12 +245,32 @@ async function chat(req, res) {
         const out = await cloudProxy('/api/cloud/chat', settings, { message: text, history, context: { summary: contextSummary }, userFirstName: title });
         return done({ reply: out.reply, toolCalls: [], modelUsed: out.modelUsed || 'atlas-cloud', provider: 'cloud' });
       }
+      if (wantsStream) {
+        for await (const part of signedInCloudChatStream(req, settings, text, title, history, contextSummary)) {
+          streamedReply += part.delta;
+          streamedMeta = part;
+          emitStream('delta', { delta: part.delta, reply: streamedReply });
+        }
+        return done({ reply: streamedReply, toolCalls: [], modelUsed: streamedMeta ? `${streamedMeta.provider}:${streamedMeta.model}` : 'atlas-cloud', provider: 'cloud', streamed: true });
+      }
       const out = await signedInCloudChat(req, settings, text, title, history, contextSummary);
       return done({ reply: out.reply, toolCalls: [], modelUsed: `${out.provider}:${out.model}`, provider: 'cloud' });
     }
-    const out = await hostedProviderChat(text, title, settings, history, contextSummary);
-    if (out) return done({ reply: out.reply, toolCalls: [], modelUsed: `${out.provider}:${out.model}`, provider: out.provider });
+    if (wantsStream) {
+      for await (const part of hostedProviderChatStream(text, title, settings, history, contextSummary)) {
+        streamedReply += part.delta;
+        streamedMeta = part;
+        emitStream('delta', { delta: part.delta, reply: streamedReply });
+      }
+      if (streamedMeta) return done({ reply: streamedReply, toolCalls: [], modelUsed: `${streamedMeta.provider}:${streamedMeta.model}`, provider: streamedMeta.provider, streamed: true });
+    } else {
+      const out = await hostedProviderChat(text, title, settings, history, contextSummary);
+      if (out) return done({ reply: out.reply, toolCalls: [], modelUsed: `${out.provider}:${out.model}`, provider: out.provider });
+    }
   } catch (err) {
+    if (streamedReply) {
+      return done({ reply: streamedReply, toolCalls: [], modelUsed: streamedMeta ? `${streamedMeta.provider}:${streamedMeta.model}` : 'atlas-cloud', provider: 'cloud', streamed: true, recovered: true });
+    }
     providerNote = ` ${String(err?.message || err)} I recovered in local mode instead of stopping.`;
   }
   return done({

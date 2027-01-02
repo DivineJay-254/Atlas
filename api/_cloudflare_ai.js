@@ -12,6 +12,7 @@
 // same binding for Wrangler and local Pages development.
 
 import { atlasSystemPrompt, compactHistory, generationSettings } from './_conversation.js';
+import { parseSseDeltas } from './_stream.js';
 
 export const DEFAULT_CLOUDFLARE_AI_MODEL = '@cf/meta/llama-3.1-8b-instruct-fast';
 
@@ -84,4 +85,39 @@ export async function cloudflareAiChat(message, title = '', history = [], contex
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+// Streaming Workers AI. Yields text deltas as the model produces
+// them so Atlas can show and speak the first sentence without waiting
+// for the whole reply. Falls back to one delta if a binding returns
+// a plain object instead of a stream.
+export async function* cloudflareAiChatStream(message, title = '', history = [], contextSummary = '') {
+  if (!aiBinding) return;
+  const model = cloudflareAiModel();
+  const system = atlasSystemPrompt({ title, contextSummary, hosted: true });
+  const settings = generationSettings(message);
+  const result = await aiBinding.run(model, {
+    messages: [
+      { role: 'system', content: system },
+      ...compactHistory(history),
+      { role: 'user', content: String(message || '').slice(0, 4000) },
+    ],
+    max_tokens: settings.maxTokens,
+    temperature: settings.temperature,
+    top_p: settings.topP,
+    repetition_penalty: settings.repetitionPenalty,
+    stream: true,
+  });
+  if (result && (typeof result.getReader === 'function' || Symbol.asyncIterator in Object(result))) {
+    let any = false;
+    for await (const delta of parseSseDeltas(result)) {
+      any = true;
+      yield { delta, provider: 'cloudflare', model };
+    }
+    if (!any) throw new Error('Atlas Cloud brain returned an empty reply.');
+    return;
+  }
+  const reply = extractWorkersAiReply(result);
+  if (!reply) throw new Error('Atlas Cloud brain returned an empty reply.');
+  yield { delta: reply, provider: 'cloudflare', model };
 }

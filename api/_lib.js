@@ -1,6 +1,7 @@
 import { applySecurityHeaders, constantTimeEqual } from './_security.js';
 import { atlasSystemPrompt, compactHistory, generationSettings } from './_conversation.js';
-import { cloudflareAiChat, cloudflareAiStatus, hasCloudflareAiBinding } from './_cloudflare_ai.js';
+import { cloudflareAiChat, cloudflareAiChatStream, cloudflareAiStatus, hasCloudflareAiBinding } from './_cloudflare_ai.js';
+import { parseSseDeltas } from './_stream.js';
 
 export function hostedMode() {
   return String(process.env.ATLAS_HOSTING_PLATFORM || '').trim().toLowerCase() === 'cloudflare' ? 'cloudflare' : 'vercel';
@@ -205,6 +206,65 @@ export async function hostedProviderChat(message, title, override = null, histor
   const reply = String(data.choices?.[0]?.message?.content || '').trim();
   if (!reply) throw new Error('Provider returned an empty reply. Falling back to local mode.');
   return { reply, provider: id, model };
+}
+
+
+// Streaming hosted provider chat. Yields deltas as they arrive.
+// Server key rules match hostedProviderChat exactly: public requests
+// never spend a publisher key, and a bring your own key request uses
+// that key only.
+export async function* hostedProviderChatStream(message, title, override = null, history = [], contextSummary = '', options = {}) {
+  const aliases = { claude: 'anthropic' };
+  const requested = override?.provider ? (aliases[String(override.provider).toLowerCase()] || String(override.provider).toLowerCase()) : null;
+  const status = hostedProviderStatus();
+  const id = requested && (HOSTED_PROVIDERS[requested] || requested === 'cloudflare') ? requested : status.selected;
+  if (id === 'local') return;
+  if (id === 'cloudflare') {
+    if (options.allowServerKey !== true) return;
+    yield* cloudflareAiChatStream(message, title, history, contextSummary);
+    return;
+  }
+  const def = HOSTED_PROVIDERS[id];
+  const ownKey = String(override?.apiKey || '').trim().slice(0, 500);
+  const key = ownKey || (options.allowServerKey === true && def.keyEnv ? envOf(def.keyEnv) : '');
+  const model = String(override?.model || '').trim().slice(0, 200) || envOf('ATLAS_MODEL') || envOf(def.modelEnv) || def.def;
+  if (def.keyEnv && !key) {
+    if (!override) return;
+    throw new Error(`${def.label} needs your own key in Atlas Settings on this hosted copy. Falling back to local mode.`);
+  }
+  if (id === 'ollama') throw new Error('Ollama runs on your own computer, so a hosted Atlas copy cannot reach it. Run Atlas locally with Ollama, or choose a cloud provider here. Falling back to local mode.');
+  const system = atlasSystemPrompt({ title, contextSummary, hosted: true });
+  const turns = compactHistory(history);
+  const settings = generationSettings(message);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), settings.timeoutMs + 15000);
+  try {
+    const res = id === 'anthropic'
+      ? await fetch(`${def.base}/messages`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
+          body: JSON.stringify({ model, max_tokens: settings.maxTokens, temperature: settings.temperature, top_p: settings.topP, stream: true, system, messages: [...turns, { role: 'user', content: message }] }),
+          signal: controller.signal,
+        })
+      : await fetch(`${def.base}/chat/completions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+          body: JSON.stringify({ model, max_tokens: settings.maxTokens, temperature: settings.temperature, top_p: settings.topP, stream: true, messages: [{ role: 'system', content: system }, ...turns, { role: 'user', content: message }] }),
+          signal: controller.signal,
+        });
+    if (!res.ok || !res.body) throw new Error(`Provider request failed (${res.status}). Falling back to local mode.`);
+    let any = false;
+    for await (const delta of parseSseDeltas(res.body)) {
+      any = true;
+      yield { delta, provider: id, model };
+    }
+    if (!any) throw new Error('Provider returned an empty reply. Falling back to local mode.');
+  } catch (err) {
+    if (err?.name === 'AbortError') throw new Error('Provider request timed out. Falling back to local mode.');
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 
