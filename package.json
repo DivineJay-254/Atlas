@@ -110,9 +110,9 @@
         }
       ],
       "icon": "public/pwa-512x512.png",
-    
-      "artifactName": "Atlas-Windows-Setup.${ext}"
-    
+      "publisherName": "Avan Makerspace",
+      "artifactName": "Atlas-Windows-Setup.${ext}",
+      "signAndEditExecutable": false
     },
     "nsis": {
       "oneClick": false,
@@ -140,7 +140,9 @@
       "gatekeeperAssess": false,
       "darkModeSupport": true,
       "artifactName": "Atlas-macOS-${arch}.${ext}",
-      "identity": null
+      "identity": null,
+      "entitlements": "electron/entitlements.mac.plist",
+      "entitlementsInherit": "electron/entitlements.mac.plist"
     },
     "dmg": {
       "title": "Atlas ${version}",
