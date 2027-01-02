@@ -3,7 +3,6 @@ export interface Message {
   role: 'user' | 'assistant';
   content: string;
   timestamp: string;
-  commanderTitle?: 'Sir' | 'Madam';
   toolCalls?: ToolExecutionResult[];
   modelUsed?: string;
   isAudioPlaying?: boolean;
@@ -147,7 +146,7 @@ export interface BridgeHandshakePayload {
 export type AtlasModelId = 'openai' | 'cloud' | 'openrouter' | 'anthropic' | 'ollama' | 'local';
 
 export interface MemoryPreferences {
-  commanderTitle: 'Sir' | 'Madam';
+  userFirstName?: string;
   atlasModel?: AtlasModelId;
   autoLearningEnabled?: boolean;
   watchThresholds: {
@@ -198,7 +197,6 @@ export interface MemoryState {
     role: 'user' | 'assistant';
     content: string;
     timestamp: string;
-    commanderTitle?: 'Sir' | 'Madam';
     tools?: string[];
   }>;
   diagnostics: Array<{

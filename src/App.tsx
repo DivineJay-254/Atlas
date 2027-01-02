@@ -50,7 +50,7 @@ import { MemoryModal } from './components/MemoryModal';
 import { PipMiniHud } from './components/PipMiniHud';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { AtlasRobotAvatar } from './components/AtlasRobotAvatar';
+import { AtlasRobotAvatar, type AtlasGesture } from './components/AtlasRobotAvatar';
 import { AuthScreen } from './components/AuthScreen';
 import { PermissionsModal } from './components/PermissionsModal';
 import { ConfirmActionModal } from './components/ConfirmActionModal';
@@ -72,8 +72,10 @@ import {
 } from './services/desktopBridge';
 import { safeFetchJson } from './utils/safeFetchJson';
 import {
+  atlasGreeting,
   buildConversationContext,
   conversationSuggestions,
+  firstNameFromDisplayName,
   instantReply,
   understandMessage,
   type AtlasIntent,
@@ -143,6 +145,8 @@ export default function App() {
   const [preferences, setPreferences] = useState<AtlasPreferences>(() => loadPreferences());
   const preferencesRef = useRef(preferences);
   preferencesRef.current = preferences;
+  const userFirstName = authSession.user.provider === 'google' ? firstNameFromDisplayName(authSession.user.displayName) : '';
+  const greetedUserRef = useRef('');
   const [guestDemo, setGuestDemo] = useState<boolean>(() => isGuestDemoChosen());
   const [showTour, setShowTour] = useState<boolean>(() => !loadPreferences().onboardingTourDone);
   const [offlineQueueCount, setOfflineQueueCount] = useState<number>(() => loadQueue().length);
@@ -158,7 +162,9 @@ export default function App() {
   const [executionLogs, setExecutionLogs] = useState<ExecutionLogEntry[]>([]);
   const [pendingConfirmQueue, setPendingConfirmQueue] = useState<PendingConfirmationAction[]>([]);
 
-  const [commanderTitle, setCommanderTitle] = useState<'Sir' | 'Madam'>('Sir');
+  const [transientGesture, setTransientGesture] = useState<AtlasGesture | null>('wave');
+  const gestureTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showGesture = useCallback((gesture: AtlasGesture, ms = 1800) => { setTransientGesture(gesture); if (gestureTimerRef.current) clearTimeout(gestureTimerRef.current); gestureTimerRef.current = setTimeout(() => setTransientGesture(null), ms); }, []);
   const [atlasModel, setAtlasModel] = useState<AtlasModelId>('openai');
   const [providerSettings, setProviderSettings] = useState<ProviderSettings>(() => loadProviderSettings());
   const providerSettingsRef = useRef(providerSettings);
@@ -219,16 +225,14 @@ export default function App() {
   const [messages, setMessages] = useState<Message[]>(() => {
     try {
       const saved = JSON.parse(window.localStorage.getItem('atlas.conversation.v1') || '[]');
-      if (Array.isArray(saved) && saved.length) return saved.slice(-40);
+      if (Array.isArray(saved) && saved.length) return saved.slice(-40).map((m: Message) => ({ ...m, content: typeof m.content === 'string' ? m.content.replace(/\bHello (Sir|Madam)\b[.!]?/gi, 'Hey, good to see you.').replace(/,\s*(Sir|Madam)\b/g, '').replace(/\b(Sir|Madam|commander)\b[,.]?/gi, '').replace(/\s{2,}/g, ' ').trim() : m.content }));
     } catch { /* fresh start */ }
     return [
     {
       id: 'init-1',
       role: 'assistant',
-      content:
-        'Hey, good to see you. Talk to me in normal words, or tap the mic. I can plan, organize, draft, research, and help with anything online. I will always check with you before anything important.',
+      content: atlasGreeting(),
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      commanderTitle: 'Sir',
       modelUsed: 'local-mode',
     },
     ];
@@ -238,6 +242,17 @@ export default function App() {
     try { window.localStorage.setItem('atlas.conversation.v1', JSON.stringify(messages.slice(-40))); } catch { /* private window */ }
   }, [messages]);
 
+  useEffect(() => {
+    const key = authSession.user.provider === 'google' ? authSession.user.id : 'guest';
+    if (greetedUserRef.current === key) return;
+    greetedUserRef.current = key;
+    showGesture('wave', 2200);
+    setMessages((prev) => {
+      if (!prev.length || prev.some((m) => m.role === 'user')) return prev;
+      const first = prev[0];
+      return [{ ...first, content: atlasGreeting(userFirstName) }, ...prev.slice(1)];
+    });
+  }, [authSession.user.id, authSession.user.provider, userFirstName, showGesture]);
   useEffect(() => { saveLanguage(language); }, [language]);
   useEffect(() => { applyPreferences(preferences); }, [preferences]);
   useEffect(() => {
@@ -386,9 +401,6 @@ export default function App() {
           if (!active) return;
           setPermissions(saved.permissions);
           setSafeMode(saved.safeMode);
-          if (saved.commanderTitle) {
-            setCommanderTitle(saved.commanderTitle);
-          }
           onboardingCompletedRef.current = saved.onboardingCompleted;
           setIsPermissionsOnboarding(false);
         })
@@ -414,7 +426,6 @@ export default function App() {
           permissions: nextPerms,
           safeMode: nextSafeMode,
           onboardingCompleted: nextOnboarded,
-          commanderTitle,
         }).catch((err) => {
           console.error('Failed to save user settings to Firestore:', err);
         });
@@ -422,7 +433,7 @@ export default function App() {
       setIsPermissionsOpen(false);
       setIsPermissionsOnboarding(false);
     },
-    [authSession?.user?.id, commanderTitle]
+    [authSession?.user?.id]
   );
 
   const handleSignOut = useCallback(async () => {
@@ -575,7 +586,7 @@ export default function App() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             text,
-            commanderTitle,
+            userFirstName,
             providerSettings: (() => {
               const req = providerRequestSettings(providerSettingsRef.current);
               return req ? { ...req, authToken: authTokenRef.current } : undefined;
@@ -624,7 +635,7 @@ export default function App() {
 
       fallbackWebSpeech(msgId, text);
     },
-    [commanderTitle, fallbackWebSpeech]
+    [fallbackWebSpeech, userFirstName]
   );
 
   useEffect(() => {
@@ -655,9 +666,6 @@ export default function App() {
     const res = await safeFetchJson<MemoryState>('/api/memory');
     if (res.ok && res.data) {
       setMemoryState(res.data);
-      if (res.data.preferences?.commanderTitle) {
-        setCommanderTitle(res.data.preferences.commanderTitle);
-      }
       if (res.data.preferences?.atlasModel) {
         setAtlasModel(res.data.preferences.atlasModel);
       }
@@ -780,7 +788,6 @@ export default function App() {
           role: 'assistant',
           content: alert.message,
           timestamp: alert.timestamp,
-          commanderTitle,
           isProactiveAlert: true,
           modelUsed: 'Proactive Watcher',
         };
@@ -809,7 +816,6 @@ export default function App() {
     fetchPredictiveIntent,
     fetchSkills,
     playSpeech,
-    commanderTitle,
   ]);
 
   // Document Picture-in-Picture Pop-Out Mini Window
@@ -881,28 +887,6 @@ export default function App() {
       }
     };
   }, []);
-
-  const handleCommanderTitleChange = useCallback(
-    async (nextTitle: 'Sir' | 'Madam') => {
-      setCommanderTitle(nextTitle);
-      if (authSession?.user?.id) {
-        saveUserSettings(authSession.user.id, {
-          permissions,
-          safeMode,
-          onboardingCompleted: onboardingCompletedRef.current,
-          commanderTitle: nextTitle,
-        }).catch((err) => {
-          console.error('Failed to persist commanderTitle:', err);
-        });
-      }
-      await safeFetchJson('/api/memory/preference', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ commanderTitle: nextTitle }),
-      });
-    },
-    [authSession?.user?.id, permissions, safeMode]
-  );
 
   const handleAtlasModelChange = useCallback(async (nextModel: AtlasModelId) => {
     setAtlasModel(nextModel);
@@ -1059,7 +1043,6 @@ export default function App() {
           role: 'assistant',
           content: summary,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          commanderTitle,
           modelUsed: desktopBridge.isNative() ? 'Desktop Bridge' : 'Safe Mode Approved',
           toolCalls: [{ name: action.toolName, args: action.args, result: res }],
         },
@@ -1068,7 +1051,7 @@ export default function App() {
         setSystemSpecs(res.data);
       }
     },
-    [executeGuardedTool, commanderTitle]
+    [executeGuardedTool]
   );
 
   const handleDenyAction = useCallback(
@@ -1086,14 +1069,13 @@ export default function App() {
         {
           id: `denied-${Date.now()}`,
           role: 'assistant',
-          content: `Action "${action.toolName}" denied and cancelled, ${commanderTitle}.`,
+          content: `Okay, I cancelled that step.`,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          commanderTitle,
           modelUsed: 'Safe Mode Gate',
         },
       ]);
     },
-    [appendExecutionLog, commanderTitle]
+    [appendExecutionLog]
   );
 
   // Screen Vision helpers
@@ -1189,7 +1171,7 @@ export default function App() {
             mimeType: 'image/jpeg',
             prompt: customPrompt,
             autoMode,
-            commanderTitle,
+            userFirstName,
             providerSettings: providerRequestSettings(providerSettingsRef.current),
           }),
         });
@@ -1210,7 +1192,6 @@ export default function App() {
           role: 'assistant',
           content: data.analysis,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          commanderTitle,
           modelUsed: data.modelUsed || 'local-vision',
           visionSnapshot: frameDataUrl,
           isProactiveAlert: Boolean(data.isAlert),
@@ -1223,7 +1204,7 @@ export default function App() {
         if (!autoMode) setIsAnalyzingVision(false);
       }
     },
-    [commanderTitle, playSpeech]
+    [playSpeech]
   );
 
   useEffect(() => {
@@ -1242,9 +1223,10 @@ export default function App() {
       setFocusRemaining(left);
       if (left <= 0) {
         setFocusEndsAt(null);
-        const reply = `Focus session complete, ${commanderTitle}. Take a short break.`;
+        const reply = `Nice work. Focus session complete. Take a short break.`;
+        showGesture('celebrate', 2200);
         const msgId = `focus-done-${Date.now()}`;
-        setMessages((prev) => [...prev, { id: msgId, role: 'assistant', content: reply, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), commanderTitle, modelUsed: 'Local Focus' }]);
+        setMessages((prev) => [...prev, { id: msgId, role: 'assistant', content: reply, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), modelUsed: 'Local Focus' }]);
         if (!isAudioMutedRef.current) playSpeech(msgId, reply);
         void safeFetchJson('/api/focus', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'stop' }) });
       }
@@ -1252,7 +1234,7 @@ export default function App() {
     tick();
     const id = setInterval(tick, 1000);
     return () => clearInterval(id);
-  }, [focusEndsAt, commanderTitle, playSpeech]);
+  }, [focusEndsAt, playSpeech]);
 
   const handleUploadScreenshot = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1333,14 +1315,12 @@ export default function App() {
           role: 'user',
           content: text,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          commanderTitle,
         },
         {
           id: `mute-${Date.now()}`,
           role: 'assistant',
-          content: `Standing down microphone and audio output, ${commanderTitle}. Say or type "mic on" or tap the Orb when you need me again.`,
+          content: `Okay, I will quiet down. Say or type "mic on" or tap Atlas when you need me again.`,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          commanderTitle,
           modelUsed: 'Voice Control',
         },
       ]);
@@ -1354,7 +1334,7 @@ export default function App() {
     ) {
       setInputDirective('');
       voice.unmuteMic();
-      const reply = `Microphone and wake-word listener armed, ${commanderTitle}.`;
+      const reply = `I am listening. Talk to me in your own words.`;
       const msgId = `unmute-${Date.now()}`;
       setMessages((prev) => [
         ...prev,
@@ -1363,14 +1343,12 @@ export default function App() {
           role: 'user',
           content: text,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          commanderTitle,
         },
         {
           id: msgId,
           role: 'assistant',
           content: reply,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          commanderTitle,
           modelUsed: 'Voice Control',
         },
       ]);
@@ -1399,8 +1377,8 @@ export default function App() {
     if (guestDemo && authSession.user.provider !== 'google' && !guestAllowed.includes(understood.intent)) {
       setInputDirective('');
       setMessages((prev) => [...prev,
-        { id: `msg-${Date.now()}`, role: 'user', content: text, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), commanderTitle },
-        { id: `guest-${Date.now()}`, role: 'assistant', content: `${t(language, 'guestBanner')} ${t(language, 'guestNote')}`, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), commanderTitle, modelUsed: 'guest-demo' },
+        { id: `msg-${Date.now()}`, role: 'user', content: text, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) },
+        { id: `guest-${Date.now()}`, role: 'assistant', content: `${t(language, 'guestBanner')} ${t(language, 'guestNote')}`, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), modelUsed: 'guest-demo' },
       ]);
       return;
     }
@@ -1410,8 +1388,8 @@ export default function App() {
       setOfflineQueueCount(queued.length);
       setInputDirective('');
       setMessages((prev) => [...prev,
-        { id: `msg-${Date.now()}`, role: 'user', content: text, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), commanderTitle },
-        { id: `offline-${Date.now()}`, role: 'assistant', content: t(language, 'offlineQueued'), timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), commanderTitle, modelUsed: 'offline-queue' },
+        { id: `msg-${Date.now()}`, role: 'user', content: text, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) },
+        { id: `offline-${Date.now()}`, role: 'assistant', content: t(language, 'offlineQueued'), timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), modelUsed: 'offline-queue' },
       ]);
       return;
     }
@@ -1424,19 +1402,19 @@ export default function App() {
       role: 'user',
       content: text,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      commanderTitle,
     };
     setMessages((prev) => [...prev, userMsg]);
 
-    const instant = instantReply(understood, commanderTitle);
+    const instant = instantReply(understood, userFirstName);
     if (instant) {
       const assistantMsg: Message = {
         id: `asst-${Date.now()}`, role: 'assistant', content: instant,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        commanderTitle, modelUsed: 'local-mode',
+        modelUsed: 'local-mode',
       };
       setMessages((prev) => [...prev, assistantMsg]);
       setWorkingStatus(null);
+      if (understood.intent === 'greeting') showGesture('wave', 2200);
       if (!isAudioMutedRef.current) playSpeech(assistantMsg.id, instant);
       return;
     }
@@ -1460,7 +1438,7 @@ export default function App() {
           history,
           context: { summary: context.summary, lastIntent: understood.intent, lastUserGoal: context.lastUserGoal },
           deviceCoords,
-          commanderTitle,
+          userFirstName,
           atlasModel,
           screenFrame: activeFrame,
           permissions,
@@ -1483,7 +1461,7 @@ export default function App() {
       if (!res.ok || !res.data) throw new Error(res.error || 'Atlas could not finish that step.');
 
       const data = res.data;
-      let replyText = data?.reply || `Done, ${commanderTitle}.`;
+      let replyText = data?.reply || `Done.`;
       if (res.recovered) replyText += ' I recovered after a retry, so nothing was lost.';
       if (data?.mode === 'vercel' && /(system|briefing)/i.test(text)) {
         replyText += ` Browser info: ${browserInfo.cores ?? 'unknown'} cores, device memory estimate ${browserInfo.deviceMemoryGb ?? 'unknown'} GB, battery ${browserInfo.batteryPercent ?? 'unknown'} percent${browserInfo.charging ? ', charging' : ''}, ${browserInfo.online ? 'online' : 'offline'}${browserInfo.connection ? `, connection ${browserInfo.connection}` : ''}.`;
@@ -1496,11 +1474,12 @@ export default function App() {
       const assistantMsg: Message = {
         id: `asst-${Date.now()}`, role: 'assistant', content: replyText,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        commanderTitle, toolCalls: data?.toolCalls || [], chainedSteps: data?.chainedSteps || 0,
+        toolCalls: data?.toolCalls || [], chainedSteps: data?.chainedSteps || 0,
         modelUsed: data?.modelUsed || 'local-mode',
       };
       setMessages((prev) => [...prev, assistantMsg]);
       setWorkingStatus(null);
+      if (!data?.pendingConfirmations?.length) showGesture('celebrate', 1600);
       if (!isAudioMutedRef.current) playSpeech(assistantMsg.id, replyText);
       else setStatus('IDLE');
 
@@ -1534,13 +1513,14 @@ export default function App() {
       }
     } catch (err: any) {
       const error = err?.message || 'Atlas could not finish that step.';
+      showGesture('concerned', 2400);
       setLastFailed({ text, error });
       setWorkingStatus(null);
       setMessages((prev) => [...prev, {
         id: `err-${Date.now()}`, role: 'assistant',
-        content: `That step failed, ${commanderTitle}. ${error} Your context is kept. Tap Try again, or ask me a different way and I will recover.`,
+        content: `Sorry, that step hit a snag. ${error} Your context is kept. Tap Try again, or ask me a different way and I will recover.`,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        commanderTitle, modelUsed: 'Recovery',
+        modelUsed: 'Recovery',
       }]);
       setStatus('IDLE');
     }
@@ -1568,8 +1548,6 @@ export default function App() {
 
   const voice = useVoiceEngine({
     status,
-    commanderTitle,
-    onCommanderTitleChange: handleCommanderTitleChange,
     onVoiceDirective: useCallback((transcript: string) => {
       handleVoiceDirectiveRef.current(transcript);
     }, []),
@@ -1579,8 +1557,8 @@ export default function App() {
 
   const latestAssistantReply = useMemo(() => {
     const last = [...messages].reverse().find((m) => m.role === 'assistant');
-    return last?.content || 'Standing by.';
-  }, [messages]);
+    return last?.content || atlasGreeting(userFirstName);
+  }, [messages, userFirstName]);
 
   const hw = osCapabilities.hardwareControls;
 
@@ -1592,6 +1570,14 @@ export default function App() {
       : 'IDLE';
 
   const displayedStatus = previewState ?? liveEffectiveStatus;
+  const avatarGesture: AtlasGesture = pendingConfirmQueue.length || workingStatus?.label === 'Waiting for your approval'
+    ? 'waiting'
+    : lastFailed ? 'concerned'
+    : transientGesture && displayedStatus !== 'SPEAKING' ? transientGesture
+    : displayedStatus === 'SPEAKING' ? 'speaking'
+    : displayedStatus === 'COMPUTING' || workingStatus ? 'thinking'
+    : displayedStatus === 'LISTENING' ? 'listening'
+    : transientGesture || 'idle';
 
   const stateLabel =
     displayedStatus === 'SPEAKING'
@@ -2244,8 +2230,7 @@ export default function App() {
           <PipMiniHud
             status={status}
             osLabel={osCapabilities.osLabel}
-            commanderTitle={commanderTitle}
-            voice={voice}
+                        voice={voice}
             isAudioMuted={isAudioMuted}
             onToggleAudioMute={() => {
               const next = !isAudioMuted;
@@ -2304,6 +2289,8 @@ export default function App() {
               audioLevel={voice.audioLevel}
               waveformBars={voice.waveformBars}
               onClick={handleAvatarClick}
+              gesture={avatarGesture}
+              reduceMotion={preferences.reduceMotion}
               compact
             />
 
@@ -2549,6 +2536,8 @@ export default function App() {
               audioLevel={voice.audioLevel}
               waveformBars={voice.waveformBars}
               onClick={handleAvatarClick}
+              gesture={avatarGesture}
+              reduceMotion={preferences.reduceMotion}
             />
 
             {/* Clear working status. One pill, no button row. */}
@@ -2565,7 +2554,7 @@ export default function App() {
                 <span>
                   {voice.interimTranscript
                     ? 'Listening...'
-                    : `Atlas · ${commanderTitle} (${voicePitchHz} Hz)`}
+                    : `Atlas`}
                 </span>
                 {status === 'SPEAKING' ? (
                   <button
@@ -2696,15 +2685,6 @@ export default function App() {
                 placeholder='Ask anything, or say make a plan, tidy my Downloads, draft an email...'
                 className="flex-1 bg-transparent px-2.5 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
               />
-
-              <button
-                type="button"
-                onClick={() => handleCommanderTitleChange(commanderTitle === 'Sir' ? 'Madam' : 'Sir')}
-                className="hidden sm:inline-flex px-2.5 py-1.5 rounded-lg bg-slate-900/70 border border-slate-700/70 hover:border-cyan-400/50 text-xs font-mono text-slate-300 hover:text-cyan-200 cursor-pointer whitespace-nowrap shrink-0"
-                title="Toggle honorific (Sir / Madam)"
-              >
-                {commanderTitle}
-              </button>
 
               <button
                 type="submit"
