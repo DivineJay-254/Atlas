@@ -4,6 +4,7 @@ interface UseVoiceEngineOptions {
   status: 'IDLE' | 'LISTENING' | 'COMPUTING' | 'SPEAKING';
   onVoiceDirective: (transcript: string) => void;
   onBargeIn: () => void;
+  getSpeakingText?: () => string;
   setVoicePitchHz: (hz: number) => void;
 }
 
@@ -26,11 +27,11 @@ export interface VoiceEngineState {
 const DEFAULT_BARS = [12, 18, 26, 20, 14, 24, 30, 18, 12, 22, 28, 16];
 
 // Voice anti-false-trigger thresholds
-const MIN_SPEECH_CONFIDENCE = 0.6;
+const MIN_SPEECH_CONFIDENCE = 0.45;
 const MIN_WAKE_WORD_CONFIDENCE = 0.65;
-const MIN_UTTERANCE_DURATION_MS = 450;
+const MIN_UTTERANCE_DURATION_MS = 250;
 const MIN_DIRECTIVE_CHARS = 4;
-const ECHO_COOLDOWN_MS = 700;
+const ECHO_COOLDOWN_MS = 250;
 
 const WAKE_WORD_RE = /\b(?:hey\s+|ok(?:ay)?\s+)?atlas\b[,:\s]*/i;
 const INTERRUPT_SPEECH_RE =
@@ -38,6 +39,33 @@ const INTERRUPT_SPEECH_RE =
 const SHUT_UP_RE =
   /\b(?:(?:hey\s+)?atlas[\s,]+)?(?:shut\s+up|be\s+quiet|quiet\s+down|stop\s+talking|stop\s+listening|mute\s+(?:the\s+)?mic|mic\s+off|go\s+to\s+sleep|silence)\b/i;
 const AMBIENT_FILLER_RE = /^(?:uh+|um+|ah+|eh+|hm+|mm+|oh+|yeah|yes|no|ok|okay|huh|hmm)$/i;
+
+function normalizedTokens(text: string): string[] {
+  return String(text || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(Boolean);
+}
+
+// Atlas must not interrupt itself, but it also must not go deaf while
+// speaking. A transcript is echo only when most of its words are the
+// words Atlas is currently saying. Anything else is the person.
+export function isEchoTranscript(transcript: string, speakingText = ''): boolean {
+  const heard = normalizedTokens(transcript);
+  const spoken = normalizedTokens(speakingText);
+  if (!heard.length || !spoken.length) return false;
+  const heardText = heard.join(' ');
+  const spokenText = spoken.join(' ');
+  if (heard.length >= 3 && spokenText.includes(heardText)) return true;
+  const spokenSet = new Set(spoken);
+  const overlap = heard.filter((word) => spokenSet.has(word)).length;
+  return heard.length >= 2 && overlap / heard.length >= 0.72;
+}
+
+export function isBargeInSpeech(text: string, speakingText = ''): boolean {
+  const clean = String(text || '').trim();
+  if (!clean || isEchoTranscript(clean, speakingText)) return false;
+  if (/^(stop|wait|hold on|quiet|cancel)[.!?]*$/i.test(clean) || INTERRUPT_SPEECH_RE.test(clean) || SHUT_UP_RE.test(clean)) return true;
+  const words = normalizedTokens(clean);
+  return words.length >= 2 || clean.replace(/[^a-z0-9]/gi, '').length >= 8;
+}
 
 function isMeaningfulSpeech(text: string): boolean {
   const cleaned = text.replace(/[^\w\s]/g, '').trim();
@@ -50,6 +78,7 @@ export function useVoiceEngine({
   status,
   onVoiceDirective,
   onBargeIn,
+  getSpeakingText,
   setVoicePitchHz,
 }: UseVoiceEngineOptions): VoiceEngineState {
   // Default ON unless the user says "shut up" or manually toggles mic off
@@ -81,7 +110,9 @@ export function useVoiceEngine({
   const awakeUntilRef = useRef(awakeUntil);
   const onVoiceDirectiveRef = useRef(onVoiceDirective);
   const onBargeInRef = useRef(onBargeIn);
+  const getSpeakingTextRef = useRef(getSpeakingText);
   const lastBargeInRef = useRef(0);
+  const startListeningHardwareRef = useRef<(() => void) | null>(null);
 
   statusRef.current = status;
   isMicActiveRef.current = isMicActive;
@@ -89,8 +120,14 @@ export function useVoiceEngine({
   awakeUntilRef.current = awakeUntil;
   onVoiceDirectiveRef.current = onVoiceDirective;
   onBargeInRef.current = onBargeIn;
+  getSpeakingTextRef.current = getSpeakingText;
 
   useEffect(() => {
+    if (status === 'SPEAKING' && isMicActiveRef.current && !micSuppressedByUserRef.current) {
+      // Full duplex: recognition stays armed while Atlas talks so the
+      // person can interrupt mid sentence instead of waiting.
+      startListeningHardwareRef.current?.();
+    }
     if (prevStatusRef.current !== 'SPEAKING' && status === 'SPEAKING') {
       speakingStartedAtRef.current = Date.now();
     }
@@ -186,12 +223,12 @@ export function useVoiceEngine({
 
         // Require sustained loud energy + explicit awake window well after TTS starts
         if (
-          rms > 0.18 &&
+          rms > 0.085 &&
           statusRef.current === 'SPEAKING' &&
-          Date.now() - speakingStartedAtRef.current > 900
+          Date.now() - speakingStartedAtRef.current > 350
         ) {
           loudFrames += 1;
-          if (loudFrames >= 18 && Date.now() < awakeUntilRef.current) {
+          if (loudFrames >= 7) {
             triggerBargeInIfSpeaking();
             loudFrames = 0;
           }
@@ -269,6 +306,8 @@ export function useVoiceEngine({
     void startAudioAnalysis();
   }, [startAudioAnalysis]);
 
+  startListeningHardwareRef.current = startListeningHardware;
+
   const muteMic = useCallback(
     (note?: string) => {
       micSuppressedByUserRef.current = true;
@@ -325,6 +364,7 @@ export function useVoiceEngine({
       const recognition = new SpeechRecognition();
       recognition.continuous = true;
       recognition.interimResults = true;
+      recognition.maxAlternatives = 1;
       recognition.lang = window.localStorage.getItem('atlas.language.v1') === 'sw' ? 'sw-KE' : 'en-CA';
 
       recognition.onstart = () => {
@@ -374,21 +414,30 @@ export function useVoiceEngine({
           return;
         }
 
-        // Suppress self-echo while Atlas is speaking or right after TTS stops.
-        // Only interrupt Atlas if an explicit interrupt phrase is spoken (not bare "Atlas" in its own reply).
+        // Full duplex listening. While Atlas speaks, keep hearing the
+        // person. Suppress only transcripts that match Atlas own
+        // current words. Any other meaningful speech stops TTS at
+        // once and the final transcript becomes the next directive,
+        // with no wake word needed because conversation is active.
         const now = Date.now();
-        const inEchoCooldown =
-          statusRef.current === 'SPEAKING' ||
-          now - speakingEndedAtRef.current < ECHO_COOLDOWN_MS;
-
-        if (inEchoCooldown) {
-          if (combinedPreview && INTERRUPT_SPEECH_RE.test(combinedPreview)) {
-            triggerBargeInIfSpeaking();
-          } else {
-            speechStartAtRef.current = null;
-            setInterimTranscript('');
+        const wasSpeaking = statusRef.current === 'SPEAKING';
+        const inEchoCooldown = wasSpeaking || now - speakingEndedAtRef.current < ECHO_COOLDOWN_MS;
+        const speakingText = getSpeakingTextRef.current?.() || '';
+        if (inEchoCooldown && combinedPreview && isEchoTranscript(combinedPreview, speakingText)) {
+          speechStartAtRef.current = null;
+          setInterimTranscript('');
+          return;
+        }
+        if (wasSpeaking && combinedPreview && isBargeInSpeech(combinedPreview, speakingText)) {
+          triggerBargeInIfSpeaking();
+          if (!final.trim()) {
+            if (speechStartAtRef.current === null) speechStartAtRef.current = now;
+            setInterimTranscript(interim.trim());
             return;
           }
+        } else if (inEchoCooldown && !wasSpeaking && combinedPreview && !final.trim()) {
+          // Brief tail echo right after TTS ends. Final speech still counts.
+          return;
         }
 
         if (interim.trim()) {
@@ -418,6 +467,13 @@ export function useVoiceEngine({
           if (SHUT_UP_RE.test(cleanFinal)) {
             onBargeInRef.current();
             muteMic('Mic off. Tap the mic or press Alt plus Space to talk.');
+            return;
+          }
+
+          if (wasSpeaking && isBargeInSpeech(cleanFinal, speakingText)) {
+            const stripped = cleanFinal.replace(WAKE_WORD_RE, '').trim() || cleanFinal;
+            setWakeStatusNote(`Interrupted. Listening: "${stripped}"`);
+            onVoiceDirectiveRef.current(stripped);
             return;
           }
 
@@ -512,7 +568,7 @@ export function useVoiceEngine({
                 // Already started or requires user gesture
               }
             }
-          }, 280);
+          }, 80);
         }
       };
 
