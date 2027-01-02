@@ -34,7 +34,7 @@ try {
   report(Boolean(json?.version), 'health reports build version', String(json?.version || 'missing'));
   report('cloudReady' in (json || {}), 'health reports cloudReady', String(json?.cloudReady));
   report('betaStore' in (json || {}), 'health reports betaStore', String(json?.betaStore));
-  const google = json?.connections?.google || json?.google;
+  const google = Array.isArray(json?.connections) ? json.connections.find((c) => c.id === 'google') : (json?.connections?.google || json?.google);
   report(google !== undefined, 'health reports Google connection state', JSON.stringify(google ?? 'missing'));
 } catch (err) {
   report(false, 'health reachable', err.message);
@@ -72,6 +72,17 @@ try {
   report(!/\b(sir|madam|commander)\b/i.test(reply), 'greeting has no honorific', reply.slice(0, 80));
 } catch (err) {
   report(false, 'chat greeting', err.message);
+}
+
+// Download buttons point at real release assets, not 404 pages.
+// HEAD only, so no installer is downloaded by this check.
+for (const asset of ['Atlas-Windows-Setup.exe', 'Atlas-macOS-arm64.dmg', 'Atlas-macOS-x64.dmg', 'Atlas-Linux-x86_64.AppImage', 'Atlas-Linux-amd64.deb']) {
+  try {
+    const res = await fetch(`https://github.com/DivineJay-254/Atlas/releases/latest/download/${asset}`, { method: 'HEAD', redirect: 'follow' });
+    report(res.ok, `download asset ${asset}`, `status=${res.status}`);
+  } catch (err) {
+    report(false, `download asset ${asset}`, err.message);
+  }
 }
 
 // Unknown API route is a clean 404, not a crash.
