@@ -75,7 +75,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
           Atlas
         </h1>
         <p className="mt-1.5 text-sm text-slate-400 max-w-xs leading-relaxed">
-          Sign in or create your workspace securely with your Google account.
+          Optional. Atlas works right away without signing in. Sign in only if you want cloud sync.
         </p>
 
         {error && (
@@ -98,7 +98,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
 
         <div className="mt-5 flex items-center gap-2 text-[11px] font-mono text-cyan-300/80">
           <ShieldCheck className="w-3.5 h-3.5 text-cyan-400" />
-          <span>Google Sign-In · Isolated Cloud Permissions</span>
+          <span>Optional cloud sync</span>
         </div>
       </motion.div>
     </div>
