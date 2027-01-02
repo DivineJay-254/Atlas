@@ -94,6 +94,28 @@ export function createNodeResponse() {
   const chunks = [];
   let status = 200;
   let ended = false;
+  let streamController = null;
+  let readable = null;
+  let resolveStreamStarted;
+  const streamStarted = new Promise((resolve) => { resolveStreamStarted = resolve; });
+  const encoder = new TextEncoder();
+  const ensureStream = () => {
+    if (!readable) {
+      readable = new ReadableStream({
+        start(controller) { streamController = controller; },
+        cancel() { ended = true; },
+      });
+      resolveStreamStarted(true);
+    }
+    return streamController;
+  };
+  const enqueue = (chunk) => {
+    if (chunk === undefined || chunk === null) return;
+    const controller = ensureStream();
+    try {
+      controller.enqueue(typeof chunk === 'string' ? encoder.encode(chunk) : chunk);
+    } catch { /* reader went away */ }
+  };
 
   const response = {
     statusCode: 200,
@@ -123,23 +145,38 @@ export function createNodeResponse() {
     },
     json(payload) {
       if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json; charset=utf-8');
-      chunks.length = 0;
-      chunks.push(JSON.stringify(payload ?? null));
+      if (readable) {
+        enqueue(JSON.stringify(payload ?? null));
+        try { streamController.close(); } catch { /* already closed */ }
+      } else {
+        chunks.length = 0;
+        chunks.push(JSON.stringify(payload ?? null));
+      }
       ended = true;
       return response;
     },
     send(payload) {
-      chunks.length = 0;
-      if (payload !== undefined && payload !== null) chunks.push(payload);
+      if (readable) {
+        enqueue(payload);
+        try { streamController.close(); } catch { /* already closed */ }
+      } else {
+        chunks.length = 0;
+        if (payload !== undefined && payload !== null) chunks.push(payload);
+      }
       ended = true;
       return response;
     },
     write(chunk) {
-      if (chunk !== undefined && chunk !== null) chunks.push(chunk);
+      enqueue(chunk);
       return true;
     },
     end(chunk) {
-      if (chunk !== undefined && chunk !== null) chunks.push(chunk);
+      if (readable) {
+        enqueue(chunk);
+        try { streamController.close(); } catch { /* already closed */ }
+      } else if (chunk !== undefined && chunk !== null) {
+        chunks.push(chunk);
+      }
       ended = true;
       return response;
     },
@@ -152,7 +189,12 @@ export function createNodeResponse() {
       ended = true;
       return response;
     },
+    streamStarted,
+    get headersSent() {
+      return Boolean(readable);
+    },
     toResponse() {
+      if (readable) return new Response(readable, { status, headers });
       const body = chunks.length === 0
         ? null
         : chunks.length === 1
@@ -176,8 +218,23 @@ export async function handleCloudflareRequest(context) {
   try {
     const req = await toNodeRequest(context.request, context.params || {});
     const res = createNodeResponse();
-    await routeApiRequest(req, res);
-    if (!res.ended) res.end();
+    const routed = routeApiRequest(req, res)
+      .then(() => { if (!res.ended) res.end(); })
+      .catch((error) => {
+        if (res.headersSent) {
+          try { res.end(); } catch { /* reader went away */ }
+          return;
+        }
+        throw error;
+      });
+    // Return as soon as the router starts writing a stream, so the
+    // first sentence reaches the browser while the model is still
+    // producing the rest. Non streaming routes simply finish first.
+    const streamed = await Promise.race([
+      res.streamStarted.then(() => true),
+      routed.then(() => false),
+    ]);
+    if (!streamed) await routed;
     return res.toResponse();
   } catch (error) {
     const status = Number(error?.status) || 500;
