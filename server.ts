@@ -32,6 +32,28 @@ import {
   validateCsv,
   type ComputerAction,
 } from './src/services/computerUse.ts';
+import {
+  approveStep,
+  createTask,
+  forgetNote,
+  getPlan,
+  listNotes,
+  listSkills,
+  listTasks,
+  makePlan,
+  rememberNote,
+  runDemo,
+  runPlan,
+  summarizePlan,
+  updateTask,
+} from './src/services/planner.ts';
+import {
+  chatWithProvider,
+  normalizeProviderId,
+  providerStatus,
+  selectedProviderId,
+  testProvider,
+} from './src/services/providers.ts';
 import type {
   BridgeHandshakePayload,
   DailyReflection,
@@ -2651,8 +2673,76 @@ function localVisionAnalysis(cleanBase64: string, mime: string, autoMode = false
     : `Computer vision is working locally. I captured a ${sizeText} frame, ${sizeKb} KB, and the preview is shown in Atlas. Local mode can confirm capture, size, and format. It cannot honestly name objects or read text in the image. Add a Gemini key for full scene and screen analysis.`;
   return { status: 'success', analysis, isNominal: Boolean(autoMode), isAlert: false, modelUsed: 'local-vision', localMode: true, image: { mimeType: mime, sizeKb, width: dims?.width ?? null, height: dims?.height ?? null } };
 }
+let lastPlanId: string | null = null;
 async function handleLocalFeature(message: string, title: string): Promise<any | null> {
   const lower = message.trim().toLowerCase();
+  if (/(which (ai )?provider|ai providers|provider status|what model|which model)/.test(lower)) {
+    const status = providerStatus();
+    const reply = status.selected === 'local'
+      ? `Atlas is in local mode, ${title}. No AI provider is configured, so local skills, planning, data tools, and demo work, and full AI chat answers are off. Choose Gemini, OpenAI, Anthropic Claude, OpenRouter, Groq, or local Ollama in your .env file to turn them on.`
+      : `Atlas is using ${status.selectedLabel}, model ${status.model}, ${title}. ${status.configured ? 'It is configured.' : 'It is selected but its key is missing from your local .env file, so Atlas falls back to local mode.'} Keys stay on this machine.`;
+    return { reply, providers: status, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
+  }
+  if (/(run (the )?demo|demo mode|show me a demo|try (a )?demo)/.test(lower)) {
+    const demo = runDemo();
+    return { reply: `${demo.summary} ${title}, say make a plan to organize my Downloads to see approval gates, or what can you do for the full skills list.`, demo, toolCalls: [], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
+  }
+  if (/(what can you do|your skills|skills registry|list (your )?skills)/.test(lower)) {
+    const skills = listSkills();
+    const names = skills.map((s) => s.name).join(', ');
+    return { reply: `Here is what I can do, ${title}: ${names}. Say run demo to watch a full data task, or make a plan and give me a goal.`, skills, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
+  }
+  const planMatch = message.trim().match(/^(?:make a plan|plan|create a plan)(?:\s+to)?\s+(.+)$/i);
+  if (planMatch) {
+    const plan = makePlan(planMatch[1]);
+    lastPlanId = plan.id;
+    const lines = plan.steps.map((s, i) => `${i + 1}. ${s.title}${s.requiresApproval ? ' (needs your approval)' : ''}`).join(' ');
+    return { reply: `Plan ready, ${title}. Goal: ${plan.goal}. Steps: ${lines} Say run the plan to start. I will pause at every approval gate.`, plan, toolCalls: [], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
+  }
+  if (/(run the plan|start the plan|execute the plan)/.test(lower)) {
+    if (!lastPlanId) return { reply: `No plan yet, ${title}. Say make a plan, then give me the goal.`, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
+    const plan = await runPlan(lastPlanId);
+    const waiting = plan.steps.find((s) => s.status === 'awaiting_approval');
+    const reply = waiting
+      ? `${summarizePlan(plan)} Say approve to continue with ${waiting.title}, ${title}.`
+      : summarizePlan(plan);
+    return { reply, plan, toolCalls: [], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
+  }
+  if (/^(approve|approved|yes approve|go ahead)$/.test(lower) && lastPlanId) {
+    const plan = getPlan(lastPlanId);
+    const waiting = plan.steps.find((s) => s.status === 'awaiting_approval');
+    if (!waiting) return { reply: `Nothing is waiting for approval, ${title}.`, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
+    const next = await approveStep(lastPlanId, waiting.id);
+    const stillWaiting = next.steps.find((s) => s.status === 'awaiting_approval');
+    const reply = stillWaiting
+      ? `${summarizePlan(next)} Say approve to continue with ${stillWaiting.title}, ${title}.`
+      : summarizePlan(next);
+    return { reply, plan: next, toolCalls: [], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
+  }
+  const rememberMatch = message.trim().match(/^remember(?: that)?\s+(.+)$/i);
+  if (rememberMatch) {
+    const note = rememberNote(rememberMatch[1]);
+    return { reply: `Saved to memory, ${title}: ${note.text}`, note, toolCalls: [], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
+  }
+  if (/(what do you remember|show (my )?memory|recall)/.test(lower)) {
+    const notes = listNotes().slice(0, 5);
+    const reply = notes.length
+      ? `Here is what I remember, ${title}: ${notes.map((n) => n.text).join(' ')}`
+      : `Memory is empty so far, ${title}. Say remember, then tell me what to keep.`;
+    return { reply, notes, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
+  }
+  const taskMatch = message.trim().match(/^(?:add task|queue task|new task)[:\s]+(.+)$/i);
+  if (taskMatch) {
+    const task = createTask(taskMatch[1]);
+    return { reply: `Task queued, ${title}: ${task.title}. It is in your task queue with status queued.`, task, toolCalls: [], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
+  }
+  if (/(my tasks|task queue|show tasks|list tasks)/.test(lower)) {
+    const tasks = listTasks().slice(0, 8);
+    const reply = tasks.length
+      ? `Your task queue, ${title}: ${tasks.map((t) => `${t.title} (${t.status})`).join('; ')}.`
+      : `Your task queue is empty, ${title}. Say add task, then the task.`;
+    return { reply, tasks, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
+  }
   if (/(system (health )?check|check (my )?system|system status|system health)/.test(lower)) {
     const specs = await collectRealTimeSpecs();
     return { reply: systemCheckReply(specs, title), toolCalls: [{ name: 'get_system_specs', args: {}, result: { status: 'success', ...specs } }], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
@@ -2997,9 +3087,82 @@ app.get('/api/weather', async (req: Request, res: Response) => {
   });
 });
 
+
+// ----------------------------------------------------------------------------
+// Atlas Cloud proxy and bring your own key support.
+//
+// Easy path for non technical users: Atlas Cloud. The provider key lives
+// only in the Atlas Cloud server environment. The user signs in and uses
+// Atlas. No key in the app, no key in the repo, no key to paste. An
+// embedded key would be extracted from the app and abused until the bill
+// lands on the publisher, so Atlas never ships one.
+//
+// This server can act as Atlas Cloud when deployed with a provider key in
+// its environment plus ATLAS_CLOUD_TOKEN. It fails closed without that
+// token. In production, put it behind an auth gateway that verifies the
+// user sign in, then forwards with the cloud token header. Rate limits
+// and provider billing caps protect the bill.
+// ----------------------------------------------------------------------------
+const cloudRate = new Map<string, { count: number; resetAt: number }>();
+function cloudRateLimited(key: string): boolean {
+  const now = Date.now();
+  const entry = cloudRate.get(key);
+  if (!entry || now > entry.resetAt) {
+    cloudRate.set(key, { count: 1, resetAt: now + 60000 });
+    return false;
+  }
+  entry.count += 1;
+  return entry.count > 60;
+}
+function cloudAuthorized(req: Request): boolean {
+  const expected = String(process.env.ATLAS_CLOUD_TOKEN || '').trim();
+  if (!expected) return false;
+  const bearer = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+  const header = String(req.headers['x-atlas-cloud-token'] || '').trim();
+  return bearer === expected || header === expected;
+}
+function validCloudUrl(raw: unknown): string {
+  const value = String(raw || '').trim().replace(/\/$/, '');
+  if (!value) throw new Error('Atlas Cloud address is not set. Add it in Settings, or use local mode.');
+  let url: URL;
+  try { url = new URL(value); } catch { throw new Error('Atlas Cloud address is not a valid URL.'); }
+  const local = ['localhost', '127.0.0.1', '::1'].includes(url.hostname);
+  if (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) {
+    throw new Error('Atlas Cloud address must use https, so sign in details stay private.');
+  }
+  return value;
+}
+async function cloudProxy(pathname: string, settings: any, body: any): Promise<any> {
+  const base = validCloudUrl(settings?.cloudUrl || process.env.ATLAS_CLOUD_URL);
+  const token = String(settings?.authToken || settings?.accessCode || '').trim();
+  const res = await fetch(`${base}${pathname}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+  const contentType = String(res.headers.get('content-type') || '');
+  if (contentType.includes('audio')) {
+    if (!res.ok) throw new Error(`Atlas Cloud voice failed (${res.status}). Browser voice will be used.`);
+    return { audio: Buffer.from(await res.arrayBuffer()), contentType };
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(String(data?.message || data?.error || `Atlas Cloud request failed (${res.status}).`));
+  return data;
+}
+function requestProviderOverride(settings: any) {
+  return {
+    apiKey: String(settings?.apiKey || '').trim().slice(0, 500),
+    model: String(settings?.model || '').trim().slice(0, 200),
+    baseUrl: String(settings?.baseUrl || '').trim().slice(0, 300),
+  };
+}
+
 // Neural Text-to-Speech Route (Gemini 3.8 Flash-Lite TTS)
 async function synthesizeSpeechHandler(req: Request, res: Response) {
-  const { text, commanderTitle } = req.body || {};
+  const { text, commanderTitle, providerSettings } = req.body || {};
   if (!text || typeof text !== 'string' || !text.trim()) {
     return res.status(400).json({ error: 'Text required' });
   }
@@ -3016,7 +3179,61 @@ async function synthesizeSpeechHandler(req: Request, res: Response) {
     return res.status(400).json({ error: 'No speakable text provided' });
   }
 
-  if (!apiKey || !ttsAi) {
+  const activeTitleForVoice =
+    commanderTitle === 'Madam' || commanderTitle === 'madam'
+      ? 'Madam'
+      : memoryState.preferences.commanderTitle;
+  const chosenProvider = normalizeProviderId(providerSettings?.provider);
+
+  // Atlas Cloud voice. The key lives on the cloud server, not here.
+  if (chosenProvider === null && String(providerSettings?.provider || '').toLowerCase() === 'cloud') {
+    try {
+      const out = await cloudProxy('/api/cloud/tts', providerSettings, { text: cleanText, commanderTitle });
+      if (out?.audio) {
+        res.setHeader('Content-Type', out.contentType || 'audio/mpeg');
+        res.setHeader('Content-Length', out.audio.length);
+        res.setHeader('Cache-Control', 'no-cache');
+        res.setHeader('X-Atlas-TTS-Engine', 'atlas-cloud');
+        return res.send(out.audio);
+      }
+    } catch { /* browser voice fallback */ }
+    return res.status(503).json({ error: 'Atlas Cloud voice unavailable. Use browser speech synthesis.' });
+  }
+
+  // OpenAI voice with the user key, or a server key when OpenAI is chosen.
+  const openAiKey = chosenProvider === 'openai'
+    ? String(providerSettings?.apiKey || '').trim() || String(process.env.OPENAI_API_KEY || '').trim()
+    : '';
+  if (openAiKey) {
+    try {
+      const speech = await fetch('https://api.openai.com/v1/audio/speech', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${openAiKey}` },
+        body: JSON.stringify({
+          model: String(process.env.OPENAI_TTS_MODEL || 'gpt-4o-mini-tts'),
+          voice: activeTitleForVoice === 'Madam' ? 'nova' : 'onyx',
+          input: cleanText,
+          response_format: 'mp3',
+        }),
+      });
+      if (speech.ok) {
+        const audioBuffer = Buffer.from(await speech.arrayBuffer());
+        res.setHeader('Content-Type', 'audio/mpeg');
+        res.setHeader('Content-Length', audioBuffer.length);
+        res.setHeader('Cache-Control', 'no-cache');
+        res.setHeader('X-Atlas-TTS-Engine', 'openai');
+        return res.send(audioBuffer);
+      }
+    } catch { /* browser voice fallback */ }
+    return res.status(503).json({ error: 'Provider voice unavailable. Use browser speech synthesis.' });
+  }
+
+  // Gemini voice with the user key, used for this request only.
+  const geminiByoKey = chosenProvider === 'gemini' ? String(providerSettings?.apiKey || '').trim() : '';
+  const activeTtsAi = geminiByoKey
+    ? new GoogleGenAI({ apiKey: geminiByoKey, apiVersion: 'v1beta' })
+    : ttsAi;
+  if (!activeTtsAi || (!geminiByoKey && !apiKey)) {
     return res.status(503).json({
       error: 'Local voice mode. Use browser speech synthesis.',
     });
@@ -3029,7 +3246,7 @@ async function synthesizeSpeechHandler(req: Request, res: Response) {
         : memoryState.preferences.commanderTitle;
     const voiceName = activeTitle === 'Madam' ? 'Kore' : 'Charon';
 
-    const interaction = await ttsAi.interactions.create({
+    const interaction = await activeTtsAi.interactions.create({
       model: ATLAS_TTS_MODEL,
       input: [
         {
@@ -3088,6 +3305,7 @@ app.post('/api/chat', async (req: Request, res: Response) => {
     atlasModel,
     permissions,
     safeMode,
+    providerSettings,
   } = req.body || {};
   if (!message || typeof message !== 'string') {
     return res.status(400).json({ error: 'Message required' });
@@ -3187,9 +3405,53 @@ app.post('/api/chat', async (req: Request, res: Response) => {
     return res.json(localFeature);
   }
 
-  if (!aiClient || !apiKey) {
+  const requestedProviderRaw = String(providerSettings?.provider || '').toLowerCase();
+  const requestedProvider = normalizeProviderId(requestedProviderRaw);
+  const activeProvider = requestedProvider || selectedProviderId();
+  let providerNote = '';
+
+  // Atlas Cloud: sign in, no key handling. The key lives on the cloud
+  // server environment only.
+  if (requestedProviderRaw === 'cloud') {
+    try {
+      const out = await cloudProxy('/api/cloud/chat', providerSettings, {
+        message,
+        history: Array.isArray(history) ? history.slice(-8) : [],
+        commanderTitle: titleCap,
+      });
+      const reply = String(out?.reply || '').trim();
+      if (!reply) throw new Error('Atlas Cloud returned an empty reply.');
+      memoryState.directives.push({ id: `dir-a-${Date.now()}`, role: 'assistant', content: reply, timestamp: nowTime, commanderTitle: titleCap, tools: [] });
+      saveMemory(memoryState);
+      return res.json({ reply, toolCalls: [], chainedSteps: 0, modelUsed: out.modelUsed || 'atlas-cloud', provider: 'cloud', localMode: false });
+    } catch (err: any) {
+      providerNote = ` ${String(err?.message || err)} Falling back to local mode.`;
+    }
+  }
+
+  if ((requestedProvider && requestedProvider !== 'local') || (activeProvider !== 'gemini' && activeProvider !== 'local')) {
+    try {
+      const out = await chatWithProvider(activeProvider, {
+        message,
+        history: Array.isArray(history) ? history : [],
+        system: [
+          ATLAS_SYSTEM_INSTRUCTION,
+          `Address the user as '${titleCap}'.`,
+          'Local Atlas skills, planning with approval gates, data tools, tasks, and memory run on this machine. For computer actions, tell the user the exact Atlas command to say, for example: make a plan to organize my Downloads, then run the plan, then approve.',
+          buildMemoryContextPrompt(),
+        ].filter(Boolean).join('\n\n'),
+      }, requestedProvider ? requestProviderOverride(providerSettings) : undefined);
+      memoryState.directives.push({ id: `dir-a-${Date.now()}`, role: 'assistant', content: out.reply, timestamp: nowTime, commanderTitle: titleCap, tools: [] });
+      saveMemory(memoryState);
+      return res.json({ reply: out.reply, toolCalls: [], chainedSteps: 0, modelUsed: `${out.provider}:${out.model}`, provider: out.provider, localMode: false });
+    } catch (err: any) {
+      providerNote = ` ${String(err?.message || err)} Falling back to local mode.`;
+    }
+  }
+
+  if (requestedProviderRaw === 'cloud' || activeProvider === 'local' || !aiClient || !apiKey) {
     const lower = message.trim().toLowerCase();
-    let reply = `Atlas local mode is ready, ${titleCap}. Voice, typing, system controls and local tools work now. Add GEMINI_API_KEY in Settings when you want full AI answers. Try asking for the time, system status, or help.`;
+    let reply = `Atlas local mode is ready, ${titleCap}. Voice, typing, planning, data tools, tasks, memory, and demo work now. For full AI answers, choose a provider in your local .env file: Gemini, OpenAI, Anthropic Claude, OpenRouter, Groq, or local Ollama. Say run demo, or what can you do.${providerNote}`;
     if (lower.includes('time')) reply = `The time is ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}, ${titleCap}.`;
     else if (lower.includes('date') || lower.includes('today')) reply = `Today is ${new Date().toLocaleDateString([], { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}, ${titleCap}.`;
     else if (lower.includes('help') || lower.includes('what can you do')) reply = `I can listen and talk back, organize files, open apps, check system status, and help with code and market analysis when an AI key is added. Tap the mic or press Alt plus Space to speak.`;
@@ -3435,7 +3697,71 @@ app.post('/api/predictive/dismiss', (req: Request, res: Response) => {
 
 // Custom Synthesized Skills Route
 app.get('/api/skills', (_req: Request, res: Response) => {
-  return res.json({ status: 'success', skills: customSkillsRegistry });
+  return res.json({ status: 'success', skills: customSkillsRegistry, registry: listSkills() });
+});
+app.get('/api/providers', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  return res.json({ status: 'success', ...providerStatus() });
+});
+app.post('/api/providers/test', async (req: Request, res: Response) => {
+  const raw = String(req.body?.provider || '').toLowerCase();
+  try {
+    if (raw === 'cloud') {
+      const out = await cloudProxy('/api/cloud/chat', req.body, {
+        message: 'Reply with exactly: OK',
+        history: [],
+        commanderTitle: 'Sir',
+      });
+      return res.json({ status: 'success', ok: true, provider: 'cloud', message: `Atlas Cloud works. You are signed in and no key was needed. Model: ${out.modelUsed || 'atlas-cloud'}.` });
+    }
+    const id = normalizeProviderId(raw);
+    if (!id) return res.status(400).json({ status: 'error', ok: false, message: 'Choose a provider first: Atlas Cloud, Ollama, or an advanced bring your own key provider.' });
+    const out = await testProvider(id, requestProviderOverride(req.body));
+    return res.json({ status: 'success', ...out });
+  } catch (err: any) {
+    return res.status(400).json({ status: 'error', ok: false, message: String(err?.message || err) });
+  }
+});
+// Atlas Cloud endpoints. Deploy this server with a provider key and
+// ATLAS_CLOUD_TOKEN in its environment, behind an auth gateway that
+// verifies user sign in. Fails closed when no token is configured, so
+// nobody can spend the publisher bill through an open endpoint.
+app.post('/api/cloud/chat', async (req: Request, res: Response) => {
+  if (!cloudAuthorized(req)) {
+    return res.status(401).json({ status: 'error', message: 'Atlas Cloud sign in required. This endpoint is not open to the public.' });
+  }
+  const rateKey = String(req.headers.authorization || req.ip || 'cloud').slice(0, 80);
+  if (cloudRateLimited(rateKey)) {
+    return res.status(429).json({ status: 'error', message: 'Atlas Cloud rate limit reached. Wait a minute and try again.' });
+  }
+  const message = String(req.body?.message || '').trim().slice(0, 4000);
+  if (!message) return res.status(400).json({ status: 'error', message: 'Message required.' });
+  const provider = selectedProviderId();
+  if (provider === 'local') {
+    return res.status(503).json({ status: 'error', message: 'Atlas Cloud has no AI provider configured on the server yet.' });
+  }
+  try {
+    const title = req.body?.commanderTitle === 'Madam' ? 'Madam' : 'Sir';
+    const out = await chatWithProvider(provider, {
+      message,
+      history: Array.isArray(req.body?.history) ? req.body.history.slice(-8) : [],
+      system: `${ATLAS_SYSTEM_INSTRUCTION}\nAddress the user as '${title}'. The user signed in to Atlas Cloud and handles no keys. Local Atlas skills and approval gates run on their computer.`,
+    });
+    return res.json({ status: 'success', reply: out.reply, modelUsed: `${out.provider}:${out.model}`, provider: 'cloud' });
+  } catch (err: any) {
+    return res.status(502).json({ status: 'error', message: String(err?.message || err) });
+  }
+});
+app.post('/api/cloud/tts', async (req: Request, res: Response) => {
+  if (!cloudAuthorized(req)) {
+    return res.status(401).json({ status: 'error', message: 'Atlas Cloud sign in required.' });
+  }
+  // Reuse the voice handler with server environment keys only.
+  req.body = { text: req.body?.text, commanderTitle: req.body?.commanderTitle };
+  return synthesizeSpeechHandler(req, res);
+});
+app.get('/api/atlas/skills', (_req: Request, res: Response) => {
+  return res.json({ status: 'success', skills: listSkills(), customSkills: customSkillsRegistry });
 });
 
 // Cross-Platform OS Capabilities & Authenticated Bridge Session
@@ -3503,6 +3829,97 @@ app.post('/api/data/csv', (req: Request, res: Response) => {
   } catch (err: any) {
     return res.status(400).json({ status: 'error', message: String(err?.message || err) });
   }
+});
+// Planner, task queue, memory notes, skills registry, demo mode.
+app.post('/api/planner/plan', (req: Request, res: Response) => {
+  try {
+    const plan = makePlan(String(req.body?.goal || ''));
+    lastPlanId = plan.id;
+    return res.json({ status: 'success', plan, summary: summarizePlan(plan) });
+  } catch (err: any) {
+    return res.status(400).json({ status: 'error', message: String(err?.message || err) });
+  }
+});
+app.get('/api/planner/:id', (req: Request, res: Response) => {
+  try {
+    const plan = getPlan(String(req.params.id));
+    return res.json({ status: 'success', plan, summary: summarizePlan(plan) });
+  } catch (err: any) {
+    return res.status(404).json({ status: 'error', message: String(err?.message || err) });
+  }
+});
+app.post('/api/planner/run', async (req: Request, res: Response) => {
+  try {
+    const planId = String(req.body?.planId || lastPlanId || '');
+    if (!planId) return res.status(400).json({ status: 'error', message: 'planId is required. Create a plan first with POST /api/planner/plan.' });
+    const plan = await runPlan(planId, {
+      approveAll: req.body?.approveAll === true,
+      approvedStepIds: Array.isArray(req.body?.approvedStepIds) ? req.body.approvedStepIds.map(String) : [],
+      args: req.body?.args || {},
+    });
+    return res.json({ status: 'success', plan, summary: summarizePlan(plan) });
+  } catch (err: any) {
+    return res.status(400).json({ status: 'error', message: String(err?.message || err) });
+  }
+});
+app.post('/api/planner/approve', async (req: Request, res: Response) => {
+  try {
+    const planId = String(req.body?.planId || lastPlanId || '');
+    const stepId = String(req.body?.stepId || '');
+    if (!planId || !stepId) return res.status(400).json({ status: 'error', message: 'planId and stepId are required.' });
+    const plan = await approveStep(planId, stepId, req.body?.args || {});
+    return res.json({ status: 'success', plan, summary: summarizePlan(plan) });
+  } catch (err: any) {
+    return res.status(400).json({ status: 'error', message: String(err?.message || err) });
+  }
+});
+app.get('/api/tasks', (req: Request, res: Response) => {
+  return res.json({ status: 'success', tasks: listTasks(typeof req.query.status === 'string' ? req.query.status : undefined) });
+});
+app.post('/api/tasks', (req: Request, res: Response) => {
+  try {
+    const task = createTask(String(req.body?.title || ''), String(req.body?.detail || ''), req.body?.priority || 'normal');
+    return res.json({ status: 'success', task });
+  } catch (err: any) {
+    return res.status(400).json({ status: 'error', message: String(err?.message || err) });
+  }
+});
+app.post('/api/tasks/:id/status', (req: Request, res: Response) => {
+  try {
+    const allowed = ['queued', 'running', 'awaiting_approval', 'done', 'failed', 'cancelled'];
+    const status = String(req.body?.status || '');
+    if (!allowed.includes(status)) return res.status(400).json({ status: 'error', message: `Status must be one of: ${allowed.join(', ')}.` });
+    const task = updateTask(String(req.params.id), { status: status as any, result: req.body?.result ?? undefined });
+    return res.json({ status: 'success', task });
+  } catch (err: any) {
+    return res.status(404).json({ status: 'error', message: String(err?.message || err) });
+  }
+});
+app.get('/api/atlas/memory', (req: Request, res: Response) => {
+  return res.json({ status: 'success', notes: listNotes(typeof req.query.q === 'string' ? req.query.q : '') });
+});
+app.post('/api/atlas/memory', (req: Request, res: Response) => {
+  try {
+    const note = rememberNote(String(req.body?.text || ''), Array.isArray(req.body?.tags) ? req.body.tags : []);
+    return res.json({ status: 'success', note });
+  } catch (err: any) {
+    return res.status(400).json({ status: 'error', message: String(err?.message || err) });
+  }
+});
+app.delete('/api/atlas/memory/:id', (req: Request, res: Response) => {
+  return res.json({ status: 'success', forgotten: forgetNote(String(req.params.id)) });
+});
+app.get('/api/demo', (_req: Request, res: Response) => {
+  return res.json({
+    status: 'success',
+    demo: true,
+    description: 'Demo mode runs one complete sample data task: clean, validate, and build a labelling queue. No setup, no key.',
+    run: 'POST /api/demo/run',
+    voice: 'Say: run demo.',
+  });
+});
+app.post('/api/demo/run', (_req: Request, res: Response) => {
+  return res.json(runDemo());
 });
 app.get('/api/system-check', async (_req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');

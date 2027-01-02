@@ -1,20 +1,42 @@
 # Atlas
 
-Atlas is all of Iron Man's AIs in one. JARVIS for voice, house, and desktop control. Vision for reasoning and computer vision. FRIDAY for fast help while you work. Workshop helpers for small background tasks. One brain, many hands.
+**Atlas is a desktop AI assistant you talk to at your computer. It listens, sees the screen, plans the work step by step, and does the task like a person would, with your approval at every step that matters.**
 
-Speak to the desktop mic. Atlas listens, sees the screen, uses mouse and keyboard like a person, does the work, and talks back. No Chrome extension.
+Most assistants answer questions. Atlas does work. Ask it to organize your Downloads, clean a client spreadsheet, draft an email, check your system, or open your browser and get started. Atlas shows you the plan first, pauses before it clicks, types, or moves a file, and reports back what it did. Nothing happens behind your back. Every action is written to an audit log you can read.
 
-## Use Atlas right away
+Atlas was built by Divine Akena, founder of Avan Makerspace, from real data work: processing, cleaning, annotation, labelling, entry, validation, and quality assurance. That is why data tools are first class in Atlas, not an afterthought. If your job is data, Atlas speaks your language.
 
-Download the release for your system and open Atlas. No account, no setup screens, and no API key are needed to start. Atlas opens in local mode with sensible defaults.
+## What Atlas does
 
-Tap the mic button or press Alt plus Space, then speak. Tap again to stop. You can also type. Turn on Wake only if you want hands free wake word listening.
+- **Voice in, voice out.** Tap the mic or press Alt plus Space and speak to your desktop. Atlas talks back. Typing always works.
+- **Computer control.** Screen capture, mouse, keyboard, opening apps and the browser, done locally on your machine, like a person sitting at the computer. No browser extension.
+- **Planning with approval gates.** Give Atlas a goal. It turns the goal into visible steps, then runs a simple loop: observe the screen, decide the next step, act inside its permission tier, verify, and report. Steps that click, type, open apps, or move files pause for your approval.
+- **Data work.** Clean CSV data, remove duplicates, validate required fields and email formats row by row, and export a labelling queue for annotation and QA.
+- **Files without fear.** The organizer previews every move first. You approve, then files move into category folders. Organize never deletes.
+- **Email drafts.** Atlas drafts the message and opens it in your mail app. You review and send. Atlas never sends on its own.
+- **Memory and a task queue.** Tell Atlas what to remember. Queue tasks and track their status, so work is managed instead of forgotten.
+- **Daily essentials.** System check with live CPU, memory, disk, and battery. Morning briefing. Focus timer. Computer vision with camera or screen capture.
+- **Code help in any language**, market analysis help where you approve every trade, and a skills registry that lists exactly what Atlas can do.
 
-Optional later: add a Gemini API key for full AI answers, or sign in for cloud sync. Neither blocks first use.
+## Who Atlas is for
 
-## Run from source
+- **Data workers and freelancers** who clean, label, validate, and enter data all day, and want those repetitive steps handled carefully.
+- **Small business owners and solo operators** buried in email, files, and spreadsheets.
+- **Creators and students** who want a voice first helper that can actually operate the computer.
+- **Newcomers and learners** who want guidance while the work gets done, with clear approvals instead of silent automation.
+- **Anyone who cannot afford mistakes.** Atlas previews, asks, logs, and stops on command. That is the point.
 
-You need Node.js 20 or newer.
+## Quick start
+
+Download the release for your system and open Atlas. No account, no setup screens, and no API key are needed to start. Atlas opens in local mode with sensible defaults, ready to talk.
+
+1. Open Atlas.
+2. Tap the mic button or press Alt plus Space.
+3. Say: **Run demo.**
+4. Watch Atlas clean, validate, and queue a sample data task, start to finish.
+5. Then say: **Make a plan to organize my Downloads.** Review the steps. Say **run the plan**, and approve each gated step.
+
+Run from source, with Node.js 20 or newer:
 
 ```bash
 npm install
@@ -31,15 +53,168 @@ npm run start:desktop
 
 Press Alt plus Shift plus A to show or hide Atlas. Press Alt plus Space for push to talk.
 
-## Optional settings
+## Demo mode
 
-Copy `.env.example` to `.env` only if you want optional features.
+Demo mode is the fastest way to see Atlas work. One command runs a complete sample data task with no setup and no key:
 
-```bash
-GEMINI_API_KEY=your_key_here
+- Voice: say **run demo**, or tap **Run Demo** in the app.
+- API: `POST /api/demo/run`
+
+Atlas takes sample signup data with duplicates, stray spaces, a bad email, and a missing city. It cleans the data, validates it and lists every issue by row, then builds a labelling queue with `atlas_label` and `atlas_status` columns. You get the before data, the cleaned data, the issue list, and the queue, plus a plain summary. That is the same pipeline Atlas runs on real client data.
+
+## How planning works
+
+Atlas plans in the open. The loop is always the same:
+
+1. **Observe.** Take a screenshot, where the platform allows it, so decisions come from what is on screen. Where capture is not available, Atlas says so and continues with the steps it can do. It never fakes a screenshot.
+2. **Decide.** Match the goal to a skill and pick the safest next step.
+3. **Act.** Run the step inside its permission tier. Read only steps run at once. Action and destructive steps wait for your approval.
+4. **Verify.** Check the result and look for errors.
+5. **Report.** Summarize what was done, what was skipped, and what needs you.
+
+Try it:
+
+```text
+Make a plan to organize my Downloads
+Run the plan
+Approve
 ```
 
-Never commit `.env` or real keys. If a key was ever committed, rotate it in the provider console. Removing it from the current files does not remove it from Git history.
+Or through the API:
+
+```bash
+curl -X POST http://localhost:3000/api/planner/plan \
+  -H "Content-Type: application/json" \
+  -d '{"goal":"organize my Downloads"}'
+
+curl -X POST http://localhost:3000/api/planner/run \
+  -H "Content-Type: application/json" \
+  -d '{"planId":"<plan id from the step above>"}'
+```
+
+The run pauses at the first approval gate and tells you which step is waiting. Approve that step with `POST /api/planner/approve`, or approve the whole plan up front with `"approveAll": true` when you trust the plan you just read.
+
+## Safety and control
+
+You stay in charge. That is a design rule, not a setting.
+
+- **Permission tiers.** Read actions, like status, previews, data checks, and drafts, need no approval. Act actions, like screen capture, mouse, keyboard, and opening apps, need your approval. Destructive actions, like moving files, need approval and a preview first.
+- **Approval gates.** The planner pauses before gated steps and names the step waiting for you. Nothing gated runs on a guess.
+- **Audit log.** Every computer action, plan, task, and demo run is recorded at `~/.atlas/audit.jsonl`.
+- **Emergency stop.** Say **emergency stop**, or tap Emergency Stop, to block computer actions at once. Say **resume Atlas** to release it.
+- **Drafts, not sends.** Email is drafted for your review. Market analysis is advice for your decision. Atlas does not send email or place trades for you.
+- **Local first.** Your files, tasks, memory notes, and audit log live on your machine. Cloud sign in and AI keys are optional and never block first use.
+
+## Platform truth
+
+Atlas is honest about what each platform allows. No fake CPU numbers, no fake screenshots, no silent failures.
+
+| Where Atlas runs | What works | What does not |
+| --- | --- | --- |
+| Windows, local | Full computer control, files, data tools, voice, planning | Nothing material. Allow the permissions Atlas asks for. |
+| macOS, local | Full computer control with accessibility and screen recording allowed, files, data tools, voice, planning | Mouse control needs `cliclick`: `brew install cliclick` |
+| Full Linux, local | Full computer control with `xdotool` plus `scrot` or `grim`, files, data tools, voice, planning | Install the tools above if they are missing. Atlas reports what it finds. |
+| Chromebook, Linux container | Voice, files, data tools, drafts, planning, task queue, memory | ChromeOS blocks the container from controlling the whole desktop, so full mouse, keyboard, and screen control does not work there. |
+| Hosted web copy, for example Vercel | Briefing, focus timer, vision capture, demo, skills list | A hosted copy cannot see or control your computer, your CPU, or your RAM. It shows browser information instead and says so plainly. |
+
+For real computer control, run Atlas locally on the computer you want it to operate.
+
+## Choose your AI provider
+
+Atlas is set up like other desktop apps: install it, open it, use it. Most people never handle a key. There are three easy paths, and one advanced path.
+
+### 1. Local mode, no key, works now
+
+First run needs nothing. Voice uses your browser speech. Planning, data tools, files, tasks, memory, system check, briefing, focus, and demo all work with no account and no key.
+
+### 2. Atlas Cloud, sign in, no key (recommended)
+
+For full AI answers with zero setup, choose **Atlas Cloud** in Settings and sign in. That is it. The provider key lives only in the Atlas Cloud server environment. You never see it, paste it, or manage it.
+
+Atlas never embeds a provider key in the app or the repo. An embedded key gets extracted from the app, shared, and abused, and the bill lands on whoever published it. That is why serious apps keep keys on a server, behind sign in, rate limits, and billing caps. Atlas Cloud does exactly that.
+
+### 3. Ollama, on your computer, no key
+
+Choose **Ollama** in Settings for answers that stay on your machine. Install Ollama, pull a model, for example `ollama pull llama3.1`, and Atlas talks to it locally. No key, no cloud.
+
+### 4. Advanced: bring your own key
+
+Technical users can paste their own key in Settings for Google Gemini, OpenAI, Anthropic Claude, OpenRouter, or Groq. The key is stored only in that browser, on that device. It is sent only with your own chat, test, and voice requests. Atlas does not store or log it, and it is never committed or synced. Use **Test key** to check it, and **Remove key** to delete it from the browser. Server operators can instead set keys in the local `.env` file, see `.env.example`.
+
+Voice works in every path. With no key, Atlas speaks with browser speech. With Atlas Cloud, OpenAI, or Gemini, provider voice is used when available, with browser speech as the fallback. Use **Test voice** in Settings to hear it.
+
+Check the active provider any time by asking Atlas **which AI provider**, or with `GET /api/providers`, which reports configuration status only, never key values. Honest scope: every provider powers chat answers. Local skills, the planner with approval gates, data tools, tasks, memory, and demo work with any provider, and with none. Tool chaining and semantic vision currently run on the Gemini path. If a provider is missing its key, or a request fails, Atlas says why and falls back to local mode instead of going silent.
+
+### Deploying Atlas Cloud
+
+Atlas Cloud is this same server, deployed once by the publisher, so users just sign in:
+
+1. Deploy Atlas to your host, for example Vercel or a small server.
+2. In the server environment only, set the provider and key, for example `ATLAS_PROVIDER=gemini` and `GEMINI_API_KEY`, or OpenAI, Anthropic, OpenRouter, or Groq equivalents. Never put these in the app, the repo, or any `VITE_` variable. Anything shipped to the browser is public.
+3. Set `ATLAS_CLOUD_TOKEN` to a long random secret in the server environment. The cloud endpoints fail closed without it, so nobody can spend your bill through an open endpoint.
+4. Put the deployment behind an auth gateway that verifies the user sign in, for example Firebase ID tokens, then forwards requests with the cloud token. The app sends the signed in user token to your gateway. Rate limits are built in. Also set a hard billing cap in the provider console.
+5. Publish the app with `VITE_ATLAS_CLOUD_URL` set to your Atlas Cloud address. That address is public information, not a key. Users open Atlas, choose Atlas Cloud, sign in, and talk.
+
+Self hosting for one person is simpler: deploy, set the provider key and `ATLAS_CLOUD_TOKEN`, then enter the cloud address and that token as the access code in Settings.
+
+## Data work
+
+Send CSV data to the local API. Operations are `clean`, `validate`, and `annotate`.
+
+```bash
+curl -X POST http://localhost:3000/api/data/csv \
+  -H "Content-Type: application/json" \
+  -d '{"operation":"clean","csv":"name,email\nDivine,divine@example.com"}'
+```
+
+- **Clean** trims fields, drops empty rows, and removes duplicates.
+- **Validate** checks required columns, missing values, column counts, and email format. Pass `requiredColumns` to set the rules.
+- **Annotate** exports a labelling queue. Pass `labels` for the allowed answers. Each row gets `atlas_label` and `atlas_status` columns, ready for annotation, AI evaluation, and QA.
+
+## API reference
+
+Local server endpoints:
+
+```text
+GET  /api/providers           Active AI provider and configuration status. Never returns key values
+POST /api/providers/test      Test Atlas Cloud, Ollama, or a bring your own key. Key used once, never stored
+POST /api/cloud/chat          Atlas Cloud proxy. Sign in required, key lives in server environment only
+POST /api/cloud/tts           Atlas Cloud voice. Sign in required
+GET  /api/atlas/skills        Skills registry, with tier and example for each skill
+GET  /api/tasks               Task queue, newest first. Filter with ?status=queued
+POST /api/tasks               { "title": "Clean the client list", "priority": "high" }
+POST /api/tasks/:id/status    { "status": "done", "result": "Cleaned and sent back." }
+GET  /api/atlas/memory        Memory notes. Search with ?q=client
+POST /api/atlas/memory        { "text": "Client call is on Friday.", "tags": ["client"] }
+DELETE /api/atlas/memory/:id  Forget one note
+POST /api/planner/plan        { "goal": "organize my Downloads" }
+GET  /api/planner/:id         One plan, with steps, trace, and summary
+POST /api/planner/run         { "planId": "...", "approveAll": false }
+POST /api/planner/approve     { "planId": "...", "stepId": "..." }
+GET  /api/demo                What demo mode does
+POST /api/demo/run            Run the sample data task
+GET  /api/computer/status     Platform, capabilities, tools, emergency stop state
+POST /api/computer/action     { "action": "mouse_click", "args": { "x": 100, "y": 200 }, "approved": true }
+POST /api/computer/stop       { "stop": true }
+GET  /api/computer/audit      Recent audit log entries
+POST /api/email/draft         { "to": "a@b.com", "subject": "Hello", "purpose": "Thank them and confirm Friday." }
+POST /api/data/csv            { "operation": "clean", "csv": "name,email\nDivine,divine@example.com" }
+GET  /api/system-check        Live system health
+GET  /api/briefing/morning    Morning briefing
+POST /api/focus               { "durationMinutes": 50, "task": "Client data" }
+```
+
+Voice commands that work in local mode include: run demo, what can you do, make a plan to organize my Downloads, run the plan, approve, remember that the client call is on Friday, what do you remember, add task clean the client list, show my tasks, system check, morning briefing, focus for 50 minutes, preview organize Downloads, open YouTube, emergency stop, and resume Atlas.
+
+## Architecture
+
+Atlas has three parts. The **face** is this app, run locally or hosted on the web. The **brain** is the local server in `server.ts`, with the planner in `src/services/planner.ts`, provider choice in `src/services/providers.ts`, and an optional AI provider key for full AI answers. The **hands** are the local computer use core in `src/services/computerUse.ts`, which captures the screen, moves the mouse, types, opens apps, organizes files, drafts email, and runs the data tools, all inside permission tiers with an audit log.
+
+State is local and simple: tasks, memory notes, and the audit log live in `~/.atlas`. Set `ATLAS_STATE_DIR` to move them.
+
+## Optional settings
+
+Copy `.env.example` to `.env` only if you want optional features, like an AI provider key from the section above. The example file contains names only, no values. Local mode stays useful with no `.env` at all. Never commit `.env` or real keys. If a key was ever committed, rotate it in the provider console. Removing it from the current files does not remove it from Git history.
 
 ## Build and package
 
@@ -49,42 +224,10 @@ npm run build
 npm run package
 ```
 
-`npm run package` creates an unpacked desktop build in `release/`. `npm run dist` creates an installer for your current system.
+`npm run package` creates an unpacked desktop build in `release/`. `npm run dist` creates an installer for your current system: AppImage on Linux, NSIS on Windows, DMG on macOS.
 
-## What Atlas does
+## About
 
-- Voice in and voice out at the desktop, with push to talk and optional wake word.
-- Computer use: screen capture, mouse move and click, keyboard typing and keys, open apps and browser. Atlas acts like a person at the computer.
-- Files: organize preview first, then approved moves into category folders. Nothing is deleted by organize.
-- Email: draft helper with a mailto link. Atlas does not send email without your approval in your mail app.
-- Data jobs: CSV clean, dedupe, validation, and annotation queue export for processing, cleaning, labelling, entry, AI evaluation, and QA work.
-- Code help in any language, system controls, briefing, focus timer, and computer vision.
-- Market analysis help. You approve every trade. Atlas does not place trades for you.
-- Local first use. Cloud sign in and AI keys are optional.
+Atlas is built by Divine Akena, founder of Avan Makerspace, a community makerspace in Kakuma refugee camp, Kenya, helping people learn technology. Atlas carries that same idea to the desktop: powerful tools, explained plainly, with the person always in control.
 
-## Architecture
-
-Atlas has three parts. The face is this app, hosted on Vercel or run locally. The brain is the local server in `server.ts`, with optional Gemini for full AI answers. The hands are the local computer use core in `src/services/computerUse.ts`.
-
-Permission tiers keep you in control. Read actions, like status, file preview, data checks, and email drafts, need no approval. Act actions, like screen capture, mouse, keyboard, and opening apps, need your approval. Destructive actions, like moving files, need approval and a preview first. Every action is written to an audit log at `~/.atlas/audit.jsonl`. Say emergency stop, or tap Emergency Stop, to block computer actions at once. Say resume Atlas to release it.
-
-Honest platform limits. Full computer control needs Atlas running locally on Windows, macOS, or full Linux. On Linux, install `xdotool` for mouse and keyboard, plus `scrot` or `grim` for screen capture. On macOS, install `cliclick` for mouse control and allow accessibility and screen recording. ChromeOS blocks a Linux container from controlling the whole desktop, so files, data tools, and drafts work there, but full mouse, keyboard, and screen control does not. The hosted Vercel copy cannot see or control your computer at all. Atlas says this plainly instead of faking it.
-
-## Computer and data API
-
-Local server endpoints:
-
-```text
-GET  /api/computer/status
-POST /api/computer/action   { "action": "mouse_click", "args": { "x": 100, "y": 200 }, "approved": true }
-POST /api/computer/stop     { "stop": true }
-GET  /api/computer/audit
-POST /api/email/draft       { "to": "a@b.com", "subject": "Hello", "purpose": "Thank them and confirm Friday." }
-POST /api/data/csv          { "operation": "clean", "csv": "name,email\nDivine,divine@example.com" }
-```
-
-CSV operations are `clean`, `validate`, and `annotate`. Validate accepts `requiredColumns`. Annotate accepts `labels` and exports `atlas_label` and `atlas_status` columns.
-
-## Hosted on Vercel
-
-The Vercel copy works in the browser for briefing, focus timer, and vision capture. CPU and RAM for your computer need Atlas running locally on that computer, because Vercel cannot see your Chromebook. Hosted mode shows browser core count, device memory estimate, battery if available, and online status instead of faking CPU or RAM.
+Download Atlas, open it, and say **run demo**. Then give it a real goal.
