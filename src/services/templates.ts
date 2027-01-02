@@ -84,4 +84,40 @@ export const TEMPLATES: AtlasTemplate[] = [
       sw: 'Nionyeshe hakikisho la jinsi ungepanga folda yangu ya [Downloads] kwa aina na tarehe. Nionyeshe kila uhamisho kwanza na usubiri idhini yangu. Usifute chochote.',
     },
   },
+  {
+    id: 'build-feature',
+    category: 'Software engineer',
+    title: { en: 'Build a feature like an engineer', sw: 'Jenga kipengele kama mhandisi' },
+    prompt: {
+      en: 'Act as my software engineer partner. Build [feature] end to end: requirements, design, implementation in my editor, lint, tests and build, code review, small commits, and push to GitHub only with my exact approval. No shortcuts.',
+      sw: 'Kuwa mshirika wangu wa uhandisi wa programu. Jenga [kipengele] kuanzia mwanzo hadi mwisho: mahitaji, muundo, ujenzi, majaribio, ukaguzi, na kusukuma GitHub kwa idhini yangu tu.',
+    },
+  },
+  {
+    id: 'edit-my-copy',
+    category: 'Editor and writer',
+    title: { en: 'Edit my writing', sw: 'Hariri maandishi yangu' },
+    prompt: {
+      en: 'Edit this like a professional editor. Keep my voice, tighten clarity, flag weak claims, and explain the important changes: [paste text]',
+      sw: 'Hariri hii kama mhariri mtaalamu. Weka sauti yangu, imarisha uwazi, na eleza mabadiliko muhimu: [bandika maandishi]',
+    },
+  },
+  {
+    id: 'support-reply',
+    category: 'Customer support',
+    title: { en: 'Draft a support reply', sw: 'Andaa jibu la huduma' },
+    prompt: {
+      en: 'Draft a calm support reply to this customer. Check facts before promising anything, show me the draft, and do not send it: [paste message]',
+      sw: 'Andaa jibu la utulivu kwa mteja huyu. Hakiki ukweli kabla ya kuahidi, nionyeshe rasimu, usiitume: [bandika ujumbe]',
+    },
+  },
+  {
+    id: 'design-brief',
+    category: 'Design',
+    title: { en: 'Start a design brief', sw: 'Anza muhtasari wa muundo' },
+    prompt: {
+      en: 'Help me design [thing] for [audience]. Ask about constraints, research references, propose directions with reasons, and prepare handoff notes.',
+      sw: 'Nisaidie kubuni [kitu] kwa [walengwa]. Uliza vikwazo, tafuta mifano, pendekeza mwelekeo wenye sababu, na andaa maelezo ya kukabidhi.',
+    },
+  },
 ];
