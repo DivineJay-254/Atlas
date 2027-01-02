@@ -4,9 +4,10 @@ name: Atlas desktop release
 # workflow by hand. Manual runs make a draft release unless publish is
 # ticked. The tag must match the version in package.json.
 #
-# These beta installers are unsigned. No signing certificate is used.
-# Windows and macOS may warn that the publisher is unknown. Add real
-# signing and macOS notarization before a wide public release.
+# Beta installers are unsigned until real owner certificates exist as
+# GitHub Actions secrets. See docs/SIGNING.md. When WIN_CSC_LINK or
+# CSC_LINK secrets are present, this workflow signs on the runner.
+# No fake certificates, ever.
 
 on:
   push:
@@ -49,8 +50,16 @@ jobs:
             os: ubuntu-latest
             command: npx electron-builder --linux AppImage deb --x64 --publish never
     env:
-      # Unsigned beta builds. Never let a runner pick up a stray identity.
+      # Never let a runner pick up a stray identity. Signing uses only
+      # the explicit owner secrets below, when they exist.
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+      WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+      CSC_LINK: ${{ secrets.CSC_LINK }}
+      CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -72,7 +81,29 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
-      - name: Build unsigned installer
+      - name: Enable signing when owner secrets exist
+        shell: bash
+        run: |
+          python3 - <<'PYEOF'
+          import json, os
+          with open('package.json') as f:
+              pkg = json.load(f)
+          build = pkg.setdefault('build', {})
+          if os.environ.get('WIN_CSC_LINK'):
+              build.setdefault('win', {})['signAndEditExecutable'] = True
+              print('Windows signing enabled from owner secret.')
+          if os.environ.get('CSC_LINK'):
+              mac = build.setdefault('mac', {})
+              mac.pop('identity', None)
+              mac['hardenedRuntime'] = True
+              mac['gatekeeperAssess'] = False
+              print('macOS signing and notarization enabled from owner secrets.')
+          if not os.environ.get('WIN_CSC_LINK') and not os.environ.get('CSC_LINK'):
+              print('No signing secrets. Building unsigned beta installer.')
+          with open('package.json', 'w') as f:
+              json.dump(pkg, f, indent=2)
+          PYEOF
+      - name: Build installer
         run: ${{ matrix.command }}
       - name: Show built files
         shell: bash
