@@ -238,7 +238,7 @@ The health response reports provider, model, cloud token configured or not, and 
 
 ## Email and calendar
 
-Atlas connects to Google Gmail and Calendar through OAuth, tied to your signed in Atlas account. The app contains no secrets. An operator sets the Google client id, client secret, and redirect address in the server environment. Tokens stay on the server, encrypted at rest. Microsoft remains a setup scaffold. Full setup is in docs/CONNECTIONS.md. The production redirect URI is https://atlas-divinejay.pages.dev/api/connections/google/callback.
+Atlas connects to Google Gmail and Calendar through OAuth, tied to your signed in Atlas account. The app contains no secrets. An operator sets the Google client id, client secret, and redirect address in the server environment. Tokens stay on the server, encrypted at rest. Microsoft Outlook and Calendar routes are built and stay coming soon until the owner Entra app values are set on the server. Full setup is in docs/CONNECTIONS.md. The production redirect URI is https://atlas-divinejay.pages.dev/api/connections/google/callback.
 
 Scopes are read and draft only. Atlas can read mail and calendar to help plan, and draft replies for review. Sending mail and changing calendar events always need your approval.
 
