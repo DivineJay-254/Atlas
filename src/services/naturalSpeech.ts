@@ -5,7 +5,7 @@
 // template wording before anything is spoken.
 
 export const ATLAS_VOICE_VERSION = 3;
-export const ATLAS_BUILD_VERSION = '2027.01.02.9';
+export const ATLAS_BUILD_VERSION = '2027.01.02.10';
 const VOICE_PREF_KEY = 'atlas.preferredVoice.v2';
 
 const NATURAL_HINTS = [
