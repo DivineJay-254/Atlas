@@ -188,3 +188,87 @@ export async function cloudProxy(pathname, settings, body) {
   if (!res.ok) throw new Error(String(data.message || data.error || `Atlas Cloud request failed (${res.status}).`));
   return data;
 }
+
+// Email and calendar OAuth scaffolding for the hosted copy. No secrets
+// in the app. Client secrets and refresh tokens belong on a server.
+export function connectionStatus() {
+  const defs = [
+    { id: 'google', label: 'Google Gmail and Calendar', services: ['Gmail read and draft', 'Google Calendar read'], clientIdEnv: 'GOOGLE_OAUTH_CLIENT_ID', redirectEnv: 'GOOGLE_OAUTH_REDIRECT_URI', secretEnv: 'GOOGLE_OAUTH_CLIENT_SECRET', scopes: ['openid', 'email', 'profile', 'https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/gmail.compose', 'https://www.googleapis.com/auth/calendar.readonly'] },
+    { id: 'microsoft', label: 'Microsoft Outlook and Calendar', services: ['Outlook mail read and draft', 'Microsoft calendar read'], clientIdEnv: 'MICROSOFT_OAUTH_CLIENT_ID', redirectEnv: 'MICROSOFT_OAUTH_REDIRECT_URI', secretEnv: 'MICROSOFT_OAUTH_CLIENT_SECRET', scopes: ['openid', 'email', 'profile', 'offline_access', 'Mail.Read', 'Mail.ReadWrite', 'Calendars.Read'] },
+  ];
+  return {
+    status: 'success',
+    note: 'Connections are optional. Atlas works without them. Sending mail and changing calendar events always need your approval.',
+    providers: defs.map((d) => {
+      const configured = Boolean(envOf(d.clientIdEnv) && envOf(d.redirectEnv));
+      return { ...d, configured, connected: false, state: configured ? 'ready_to_connect' : 'setup_needed', serverSecretConfigured: Boolean(envOf(d.secretEnv)) };
+    }),
+  };
+}
+
+export function betaInfo() {
+  return {
+    status: 'success',
+    title: 'Test Atlas early',
+    summary: 'Atlas is for anybody who uses the internet and needs a helper that can think, plan, and do work with approval. Students, creators, small business owners, freelancers, newcomers, data workers, and busy people at home are all welcome.',
+    tryFirst: ['Say run demo.', 'Give Atlas one real goal.', 'Try voice, briefing, focus, and vision.', 'Send feedback so Atlas learns.'],
+    privacy: 'Beta feedback stays local in the desktop app unless you choose to send it to the Atlas team.',
+  };
+}
+
+// Vision through any hosted provider with a server key or a bring your
+// own key sent for this request only.
+export async function hostedProviderVision({ imageBase64, mimeType, prompt, override = null }) {
+  const aliases = { claude: 'anthropic', google: 'gemini' };
+  const requested = override?.provider ? (aliases[String(override.provider).toLowerCase()] || String(override.provider).toLowerCase()) : null;
+  const status = hostedProviderStatus();
+  const id = requested && HOSTED_PROVIDERS[requested] ? requested : status.selected;
+  if (id === 'local') return null;
+  if (id === 'ollama') throw new Error('Ollama vision runs on your own computer. Run Atlas locally with a vision model such as llava.');
+  const def = HOSTED_PROVIDERS[id];
+  const key = String(override?.apiKey || '').trim().slice(0, 500) || (def.keyEnv ? envOf(def.keyEnv) : '');
+  if (def.keyEnv && !key) throw new Error(`${def.label} vision needs a key in Settings or the server environment.`);
+  const visionDefaults = { gemini: 'gemini-2.5-flash', openai: 'gpt-4o-mini', anthropic: 'claude-3-5-sonnet-latest', openrouter: 'openai/gpt-4o-mini', groq: 'meta-llama/llama-4-scout-17b-16e-instruct' };
+  const model = envOf('ATLAS_VISION_MODEL') || visionDefaults[id] || def.def;
+  const base64 = String(imageBase64 || '').replace(/^data:image\/\w+;base64,/, '');
+  if (id === 'gemini') {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+      body: JSON.stringify({ contents: [{ role: 'user', parts: [{ inlineData: { mimeType, data: base64 } }, { text: prompt }] }], generationConfig: { maxOutputTokens: 700 } }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(`Vision provider request failed (${res.status}).`);
+    const analysis = (data.candidates?.[0]?.content?.parts || []).map((part) => part.text || '').join('\n').trim();
+    if (!analysis) throw new Error('Vision provider returned an empty analysis.');
+    return { analysis, provider: id, model };
+  }
+  if (id === 'anthropic') {
+    const res = await fetch(`${def.base}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({ model, max_tokens: 700, messages: [{ role: 'user', content: [
+        { type: 'image', source: { type: 'base64', media_type: mimeType, data: base64 } },
+        { type: 'text', text: prompt },
+      ] }] }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(`Vision provider request failed (${res.status}).`);
+    const analysis = (data.content || []).filter((part) => part.type === 'text').map((part) => part.text).join('\n').trim();
+    if (!analysis) throw new Error('Vision provider returned an empty analysis.');
+    return { analysis, provider: id, model };
+  }
+  const res = await fetch(`${def.base}/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+    body: JSON.stringify({ model, max_tokens: 700, messages: [{ role: 'user', content: [
+      { type: 'text', text: prompt },
+      { type: 'image_url', image_url: { url: `data:${mimeType};base64,${base64}` } },
+    ] }] }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`Vision provider request failed (${res.status}). Check that model ${model} can see images.`);
+  const analysis = String(data.choices?.[0]?.message?.content || '').trim();
+  if (!analysis) throw new Error('Vision provider returned an empty analysis.');
+  return { analysis, provider: id, model };
+}
