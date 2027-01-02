@@ -60,6 +60,11 @@ export const ConnectionsPanel: React.FC<Props> = ({ authSession, onSpeak }) => {
       void refresh();
     } else if (state === 'google_error') {
       setResult({ ok: false, text: params.get('message') || 'Google connection did not finish. Please try again.' });
+    } else if (state === 'microsoft_connected') {
+      setResult({ ok: true, text: 'Microsoft connected. Atlas can now read your Outlook mail and Calendar and create drafts for your review.' });
+      void refresh();
+    } else if (state === 'microsoft_error') {
+      setResult({ ok: false, text: params.get('message') || 'Microsoft connection did not finish. Please try again.' });
     }
     if (state) {
       params.delete('connection');
@@ -137,13 +142,77 @@ export const ConnectionsPanel: React.FC<Props> = ({ authSession, onSpeak }) => {
     }
   };
 
+  const connectMicrosoft = async () => {
+    if (!signedIn) {
+      setResult({ ok: false, text: 'Sign in to Atlas first, then connect Microsoft here.' });
+      return;
+    }
+    setBusy('connect-microsoft');
+    setResult(null);
+    try {
+      const res = await fetch('/api/connections/microsoft/start', { method: 'POST', headers: headers(), body: '{}' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.authUrl) throw new Error(data.message || 'Microsoft connection could not start.');
+      window.location.assign(data.authUrl);
+    } catch (err: any) {
+      setResult({ ok: false, text: String(err?.message || err) });
+      setBusy('');
+    }
+  };
+
+  const disconnectMicrosoft = async () => {
+    if (!window.confirm('Disconnect Microsoft? Atlas will delete its stored tokens.')) return;
+    setBusy('disconnect-microsoft');
+    try {
+      const res = await fetch('/api/connections/microsoft/disconnect', { method: 'POST', headers: headers(), body: '{}' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || 'Disconnect failed.');
+      setResult({ ok: true, text: data.message || 'Microsoft disconnected.' });
+      await refresh();
+    } catch (err: any) {
+      setResult({ ok: false, text: String(err?.message || err) });
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const loadMicrosoftMail = async () => {
+    setBusy('microsoft-mail');
+    try {
+      const res = await fetch('/api/connections/microsoft/mail?maxResults=5', { headers: headers(), cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || 'Could not read Outlook mail.');
+      setMail(data.messages || []);
+      setResult({ ok: true, text: `Here are your latest ${data.messages?.length || 0} Outlook emails. Atlas only read them. Nothing was sent or changed.` });
+    } catch (err: any) {
+      setResult({ ok: false, text: String(err?.message || err) });
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const loadMicrosoftCalendar = async () => {
+    setBusy('microsoft-calendar');
+    try {
+      const res = await fetch('/api/connections/microsoft/calendar?maxResults=5', { headers: headers(), cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || 'Could not read Microsoft Calendar.');
+      setEvents(data.events || []);
+      setResult({ ok: true, text: `Here are your next ${data.events?.length || 0} Microsoft calendar events.` });
+    } catch (err: any) {
+      setResult({ ok: false, text: String(err?.message || err) });
+    } finally {
+      setBusy('');
+    }
+  };
+
   return (
     <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-3 space-y-2.5">
       <div className="flex items-center justify-between gap-2">
         <div>
           <p className="text-slate-100 font-semibold">Email and calendar</p>
           <p className="text-[10px] text-slate-400 leading-relaxed">
-            Connect Google so Atlas can read Gmail and Calendar and create drafts. Atlas cannot send mail or change events.
+            Connect Google or Microsoft so Atlas can read mail and calendar and create drafts. Atlas cannot send mail or change events.
           </p>
         </div>
         <button type="button" onClick={() => void refresh()} className="p-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-300 cursor-pointer" title="Refresh connection status">
@@ -197,9 +266,38 @@ export const ConnectionsPanel: React.FC<Props> = ({ authSession, onSpeak }) => {
         </div>
       )}
 
-      {microsoft && !microsoft.connected && (
-        <p className="text-[10px] text-slate-500">Microsoft Outlook and Calendar are not connected yet. Google is the supported connection for now.</p>
-      )}
+      {microsoft?.connected ? (
+        <div className="space-y-2 border-t border-slate-800 pt-2">
+          <p className="text-[11px] text-emerald-300 flex items-center gap-1.5">
+            <CheckCircle2 className="w-3.5 h-3.5" /> Microsoft connected{microsoft.email ? ` as ${microsoft.email}` : ''}
+          </p>
+          <div className="flex gap-1.5">
+            <button type="button" onClick={() => void loadMicrosoftMail()} disabled={Boolean(busy)} className="flex-1 py-1.5 px-2 rounded-lg bg-cyan-950/60 border border-cyan-500/30 text-cyan-200 text-[10px] cursor-pointer disabled:opacity-40 flex items-center justify-center gap-1">
+              <Mail className="w-3 h-3" /> {busy === 'microsoft-mail' ? 'Reading...' : 'Outlook email'}
+            </button>
+            <button type="button" onClick={() => void loadMicrosoftCalendar()} disabled={Boolean(busy)} className="flex-1 py-1.5 px-2 rounded-lg bg-cyan-950/60 border border-cyan-500/30 text-cyan-200 text-[10px] cursor-pointer disabled:opacity-40 flex items-center justify-center gap-1">
+              <CalendarDays className="w-3 h-3" /> {busy === 'microsoft-calendar' ? 'Reading...' : 'Next events'}
+            </button>
+            <button type="button" onClick={() => void disconnectMicrosoft()} disabled={Boolean(busy)} className="py-1.5 px-2 rounded-lg bg-slate-950 border border-slate-700 text-red-200 text-[10px] cursor-pointer disabled:opacity-40 flex items-center justify-center gap-1">
+              <Unplug className="w-3 h-3" /> Disconnect
+            </button>
+          </div>
+        </div>
+      ) : microsoft ? (
+        <div className="space-y-2 border-t border-slate-800 pt-2">
+          <p className="text-[11px] text-slate-300">
+            {loading ? 'Checking Microsoft connection...' : microsoft.configured
+              ? signedIn ? 'Microsoft is ready to connect.' : 'Sign in to Atlas first, then connect Microsoft here.'
+              : 'Microsoft Outlook and Calendar are coming soon.'}
+          </p>
+          {!microsoft.configured && microsoft.setupNote && (
+            <p className="text-[10px] text-slate-500 leading-relaxed">{microsoft.setupNote}</p>
+          )}
+          <button type="button" onClick={() => void connectMicrosoft()} disabled={Boolean(busy) || loading || !microsoft.configured} className="w-full py-2 px-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-200 text-[11px] cursor-pointer disabled:opacity-40">
+            {busy === 'connect-microsoft' ? 'Opening Microsoft...' : 'Connect Microsoft'}
+          </button>
+        </div>
+      ) : null}
       {google?.note && <p className="text-[10px] text-slate-500">{google.note}</p>}
 
       {result && (
