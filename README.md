@@ -56,3 +56,7 @@ npm run package
 - Market analysis help. You approve every trade. Atlas does not place trades for you.
 - Safe mode approvals before risky actions.
 - Local first use. Cloud sign in and AI keys are optional.
+
+## Hosted on Vercel
+
+The Vercel copy works in the browser for briefing, focus timer, and vision capture. CPU and RAM for your computer need Atlas running locally on that computer, because Vercel cannot see your Chromebook. Hosted mode shows browser core count, device memory estimate, battery if available, and online status instead of faking CPU or RAM.

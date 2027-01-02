@@ -917,6 +917,47 @@ async function computePredictiveIntent(deepSynthesis = false): Promise<{
 // Real-Time System Telemetry (systeminformation)
 // -----------------------------------------------------------------------------
 let lastValidSpecs: SystemSpecs | null = null;
+let lastCpuSample: { idle: number; total: number } | null = null;
+let lastSpecsAt = 0;
+
+function withTimeout<T>(promise: Promise<T>, fallback: T, ms = 1500): Promise<T> {
+  return Promise.race([
+    promise.catch(() => fallback),
+    new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms)),
+  ]);
+}
+
+function osCpuPercent(): number {
+  const totals = os.cpus().reduce(
+    (acc, cpu) => {
+      const times = cpu.times;
+      acc.idle += times.idle;
+      acc.total += times.user + times.nice + times.sys + times.idle + times.irq;
+      return acc;
+    },
+    { idle: 0, total: 0 }
+  );
+  const previous = lastCpuSample;
+  lastCpuSample = totals;
+  if (!previous || totals.total <= previous.total) {
+    const load = os.loadavg()[0] || 0;
+    return Number(Math.min(100, Math.max(0, (load / Math.max(1, os.cpus().length)) * 100)).toFixed(1));
+  }
+  const idleDelta = totals.idle - previous.idle;
+  const totalDelta = totals.total - previous.total;
+  return Number(Math.min(100, Math.max(0, (1 - idleDelta / totalDelta) * 100)).toFixed(1));
+}
+
+function osMemory() {
+  const total = os.totalmem();
+  const free = os.freemem();
+  const used = Math.max(0, total - free);
+  return {
+    total_gb: Number((total / 1024 ** 3).toFixed(1)),
+    used_gb: Number((used / 1024 ** 3).toFixed(1)),
+    usage_percent: total > 0 ? Number(((used / total) * 100).toFixed(1)) : 0,
+  };
+}
 
 async function collectRealTimeSpecs(): Promise<SystemSpecs> {
   const [
@@ -931,16 +972,16 @@ async function collectRealTimeSpecs(): Promise<SystemSpecs> {
     netConns,
     procInfo,
   ] = await Promise.all([
-    si.osInfo().catch(() => null),
-    si.cpu().catch(() => null),
-    si.currentLoad().catch(() => null),
-    si.mem().catch(() => null),
-    si.fsSize().catch(() => []),
-    si.battery().catch(() => null),
-    si.graphics().catch(() => null),
-    si.networkStats().catch(() => []),
-    si.networkConnections().catch(() => []),
-    si.processes().catch(() => null),
+    withTimeout(si.osInfo(), null),
+    withTimeout(si.cpu(), null),
+    withTimeout(si.currentLoad(), null),
+    withTimeout(si.mem(), null),
+    withTimeout(si.fsSize(), []),
+    withTimeout(si.battery(), null),
+    withTimeout(si.graphics(), null),
+    withTimeout(si.networkStats(), []),
+    withTimeout(si.networkConnections(), []),
+    withTimeout(si.processes(), null),
   ]);
   const timeInfo = si.time();
 
@@ -951,12 +992,16 @@ async function collectRealTimeSpecs(): Promise<SystemSpecs> {
   const freeDiskGb = Number(Math.max(0, totalDiskGb - usedDiskGb).toFixed(1));
   const diskPct = primaryDisk ? Number(primaryDisk.use.toFixed(1)) : 32.8;
 
-  const totalMemGb = memInfo ? Number((memInfo.total / 1024 ** 3).toFixed(1)) : 16;
-  const activeMemBytes = memInfo ? memInfo.active || memInfo.used : 0;
-  const usedMemGb = memInfo ? Number((activeMemBytes / 1024 ** 3).toFixed(1)) : 4.2;
-  const memPct = memInfo ? Number(((activeMemBytes / memInfo.total) * 100).toFixed(1)) : 26.2;
+  const fallbackMemory = osMemory();
+  const siTotal = Number(memInfo?.total || 0);
+  const siUsed = Number(memInfo?.active || memInfo?.used || 0);
+  const useSiMemory = siTotal > 0 && siUsed > 0 && siUsed <= siTotal;
+  const totalMemGb = useSiMemory ? Number((siTotal / 1024 ** 3).toFixed(1)) : fallbackMemory.total_gb;
+  const usedMemGb = useSiMemory ? Number((siUsed / 1024 ** 3).toFixed(1)) : fallbackMemory.used_gb;
+  const memPct = useSiMemory ? Number(((siUsed / siTotal) * 100).toFixed(1)) : fallbackMemory.usage_percent;
 
-  const cpuPct = cpuLoad ? Number(cpuLoad.currentLoad.toFixed(1)) : 12.0;
+  const siCpu = Number(cpuLoad?.currentLoad);
+  const cpuPct = Number.isFinite(siCpu) && siCpu > 0 ? Number(Math.min(100, siCpu).toFixed(1)) : osCpuPercent();
 
   const gpuCtrl = graphicsInfo?.controllers?.[0];
   const primaryNet = (netStats || []).find((n) => n.iface !== 'lo') || (netStats || [])[0];
@@ -1019,6 +1064,7 @@ async function collectRealTimeSpecs(): Promise<SystemSpecs> {
   };
 
   lastValidSpecs = specs;
+  lastSpecsAt = Date.now();
   return specs;
 }
 
@@ -1707,7 +1753,7 @@ async function executeServerTool(name: string, args: any): Promise<any> {
 
     case 'list_processes': {
       const limit = Math.min(20, Math.max(1, Number(args?.limit) || 8));
-      const procInfo = await si.processes().catch(() => null);
+      const procInfo = await withTimeout(si.processes(), null);
       const list = (procInfo?.list || [])
         .slice()
         .sort((a, b) => (b.cpu || 0) - (a.cpu || 0))
@@ -1735,7 +1781,7 @@ async function executeServerTool(name: string, args: any): Promise<any> {
         };
       }
       // Dispatch to local Windows agent or safely check process name first
-      const procInfo = await si.processes().catch(() => null);
+      const procInfo = await withTimeout(si.processes(), null);
       const target = procInfo?.list?.find((p) => p.pid === pid);
       const protectedNames = ['node', 'tsx', 'vite', 'init', 'systemd', 'bash', 'sh'];
       if (target && protectedNames.some((n) => target.name.toLowerCase().includes(n))) {
@@ -1767,8 +1813,8 @@ async function executeServerTool(name: string, args: any): Promise<any> {
 
     case 'scan_network_connections': {
       const [stats, conns] = await Promise.all([
-        si.networkStats().catch(() => []),
-        si.networkConnections().catch(() => []),
+        withTimeout(si.networkStats(), []),
+        withTimeout(si.networkConnections(), []),
       ]);
       const activeConns = (conns || [])
         .filter((c) => c.state === 'ESTABLISHED' || c.state === 'LISTEN')
@@ -2633,11 +2679,24 @@ async function handleLocalFeature(message: string, title: string): Promise<any |
 // -----------------------------------------------------------------------------
 
 app.get('/api/telemetry/live', async (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
   try {
     const specs = await collectRealTimeSpecs();
     return res.json({ status: 'success', specs, alerts: recentAlerts.slice(0, 8) });
-  } catch (err: any) {
-    return res.status(500).json({ error: err?.message || 'Failed to collect telemetry' });
+  } catch {
+    const memory = osMemory();
+    const specs = lastValidSpecs || {
+      os: `${os.type()} ${os.release()}`,
+      processor: os.cpus()[0]?.model || 'Processor',
+      cpu: { usage_percent: osCpuPercent(), cores_logical: os.cpus().length, cores_physical: os.cpus().length, frequency_mhz: os.cpus()[0]?.speed || 0 },
+      memory,
+      disk: { mount: '/', total_gb: 0, free_gb: 0, usage_percent: 0 },
+      battery: { present: false, percent: 100, power_plugged: true },
+      top_processes: [],
+      uptime_seconds: Math.round(os.uptime()),
+      boot_time: new Date(Date.now() - os.uptime() * 1000).toISOString(),
+    };
+    return res.json({ status: 'success', specs, alerts: recentAlerts.slice(0, 8), fallback: true });
   }
 });
 
@@ -3363,6 +3422,7 @@ app.post('/api/focus', (req: Request, res: Response) => {
   return res.json({ status: 'success', focus, message: focus.active ? `Focus timer started for ${focus.durationMinutes} minutes.` : 'Focus timer stopped.' });
 });
 app.get('/api/system-check', async (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
   const specs = await collectRealTimeSpecs();
   return res.json({ status: 'success', specs, message: systemCheckReply(specs, memoryState.preferences.commanderTitle) });
 });
