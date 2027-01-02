@@ -72,3 +72,23 @@ plus notarization are added, keep the unsigned warning on the download
 page, in the README, and in release notes. The owner steps for real
 certificates, notarization, and clean machine tests are in
 [OWNER_CHECKLIST.md](OWNER_CHECKLIST.md).
+
+## Private repo download hosting
+
+The GitHub repo is private, so GitHub release links no longer work for
+the public. Host installers in Cloudflare R2 or another public bucket:
+
+1. Create an R2 bucket, for example `atlas-downloads`.
+2. Upload the five installers plus `SHA256SUMS.txt` under `latest/`.
+3. Give the bucket a public custom domain, for example
+   `downloads.example.com`.
+4. In Cloudflare Pages project `atlas-divinejay`, set
+   `ATLAS_DOWNLOAD_BASE_URL=https://downloads.example.com/latest`
+   for Production and Preview, then redeploy.
+5. Test every button on the hosted page. Until the variable is set,
+   `/api/downloads/<asset>` returns a clear 503 message instead of a
+   private GitHub 404.
+
+Auto update from a private GitHub repo also needs a public update feed
+or a token. Do not put a GitHub token in the desktop app. Point
+electron-updater at the same public bucket in a later release.
