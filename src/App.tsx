@@ -79,6 +79,8 @@ import {
   type AtlasIntent,
 } from './services/conversation';
 import { ProviderSettingsPanel } from './components/ProviderSettingsPanel';
+import { ConnectionsPanel } from './components/ConnectionsPanel';
+import { clearAppCachesAndReload, fetchServerVersion, isNewerVersion } from './services/appUpdate';
 import { BetaTesterPanel } from './components/BetaTesterPanel';
 import { AtlasExtrasPanel } from './components/AtlasExtrasPanel';
 import { OnboardingTour } from './components/OnboardingTour';
@@ -212,6 +214,7 @@ export default function App() {
   const [workingStatus, setWorkingStatus] = useState<{ label: string; detail: string; startedAt: number } | null>(null);
   const [lastFailed, setLastFailed] = useState<{ text: string; error: string } | null>(null);
   const [showMoreTools, setShowMoreTools] = useState(false);
+  const [updateReady, setUpdateReady] = useState(false);
   const [lastIntent, setLastIntent] = useState<AtlasIntent | ''>('');
   const [messages, setMessages] = useState<Message[]>(() => {
     try {
@@ -223,7 +226,7 @@ export default function App() {
       id: 'init-1',
       role: 'assistant',
       content:
-        'Atlas is ready. Talk to me in normal words, or tap the mic. I can plan, organize, draft, research, and help with anything online. Approval gates keep you in control.',
+        'Hey, good to see you. Talk to me in normal words, or tap the mic. I can plan, organize, draft, research, and help with anything online. I will always check with you before anything important.',
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       commanderTitle: 'Sir',
       modelUsed: 'local-mode',
@@ -239,6 +242,17 @@ export default function App() {
   useEffect(() => { applyPreferences(preferences); }, [preferences]);
   useEffect(() => {
     installCrashReporting(() => preferencesRef.current.crashReportingConsent);
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    const check = async () => {
+      const version = await fetchServerVersion();
+      if (alive && isNewerVersion(version)) setUpdateReady(true);
+    };
+    void check();
+    const timer = window.setInterval(() => void check(), 60_000);
+    return () => { alive = false; window.clearInterval(timer); };
   }, []);
 
   // Count each signed in login once per session, then heartbeat so
@@ -1988,8 +2002,12 @@ export default function App() {
               onChange={setProviderSettings}
               onTestVoice={() => {
                 setIsAudioMuted(false);
-                void playSpeech('test-voice', `Hello, ${commanderTitle}. Atlas voice is working. Ask me anything, or say run demo.`);
+                void playSpeech('test-voice', `Hey, it's Atlas. How does this sound? Warmer, I hope. Just tell me what you need, in your own words.`);
               }}
+            />
+            <ConnectionsPanel
+              authSession={authSession}
+              onSpeak={(text) => { setIsAudioMuted(false); void playSpeech('connection-update', text); }}
             />
             <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between">
               <span className="text-slate-300">Default provider</span>
@@ -2192,6 +2210,12 @@ export default function App() {
         <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[80] px-3 py-1.5 rounded-full bg-amber-950/90 border border-amber-400/40 text-amber-200 text-[11px] font-mono flex items-center gap-2">
           <span>{t(language, 'guestBanner')}</span>
           <button type="button" onClick={() => setShowOptionalSignIn(true)} className="underline cursor-pointer">{t(language, 'signIn')}</button>
+        </div>
+      )}
+      {updateReady && (
+        <div className="fixed top-12 left-1/2 -translate-x-1/2 z-[80] px-3 py-1.5 rounded-full bg-cyan-950/95 border border-cyan-400/50 text-cyan-100 text-[11px] font-mono flex items-center gap-2">
+          <span>A newer Atlas is ready, with the latest voice.</span>
+          <button type="button" onClick={() => void clearAppCachesAndReload()} className="underline cursor-pointer">Update now</button>
         </div>
       )}
       {showTour && (
