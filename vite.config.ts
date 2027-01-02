@@ -14,6 +14,8 @@ export default defineConfig(() => {
         injectRegister: false,
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          // Kokoro loads lazily and caches through the browser, never precache it.
+          globIgnores: ['**/ort-*.wasm', '**/kokoro-*.js', '**/kokoro-vendor-*.js'],
           cleanupOutdatedCaches: true,
           clientsClaim: true,
           skipWaiting: true,
@@ -101,6 +103,28 @@ export default defineConfig(() => {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),
       },
+    },
+    build: {
+      // Keep the first load lean. Heavy libraries cache separately,
+      // and panels in App.tsx load on demand with React.lazy.
+      chunkSizeWarningLimit: 700,
+      rollupOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('kokoro-js') || id.includes('@huggingface') || id.includes('onnxruntime')) return 'kokoro-vendor';
+            if (id.includes('firebase') || id.includes('@firebase')) return 'firebase';
+            if (id.includes('motion') || id.includes('framer-motion')) return 'motion';
+            if (id.includes('lucide-react')) return 'icons';
+            if (id.includes('react') || id.includes('scheduler')) return 'react';
+            return 'vendor';
+          },
+        },
+      },
+    },
+    optimizeDeps: {
+      // Kokoro loads lazily on first speech, never in the first bundle.
+      exclude: ['kokoro-js', '@huggingface/transformers'],
     },
     server: {
       host: '0.0.0.0',

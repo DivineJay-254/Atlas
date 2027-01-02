@@ -14,16 +14,22 @@
     "start:desktop": "electron .",
     "package": "npm run build && electron-builder --dir",
     "dist": "npm run build && electron-builder",
-    "dist:win": "npm run build && electron-builder --win nsis",
-    "dist:mac": "npm run build && electron-builder --mac dmg",
-    "dist:linux": "npm run build && electron-builder --linux AppImage deb",
+    "dist:win": "npm run build && electron-builder --win nsis --x64 --publish never",
+    "dist:mac": "npm run build && electron-builder --mac dmg --x64 --arm64 --publish never",
+    "dist:linux": "npm run build && electron-builder --linux AppImage deb --x64 --publish never",
     "cloud:health": "node -e \"fetch((process.env.ATLAS_CLOUD_URL||'http://localhost:3000')+'/api/cloud/health').then(r=>r.json()).then(x=>console.log(JSON.stringify(x,null,2))).catch(e=>{console.error(e.message);process.exit(1)})\"",
     "pages:dev": "npm run build && npx wrangler pages dev dist",
     "pages:deploy": "npm run build && npx wrangler pages deploy dist --project-name atlas",
     "test:cloudflare": "node scripts/test-cloudflare-adapter.mjs",
     "check:secrets": "node scripts/check-secrets.mjs",
     "test:hardening": "node scripts/test-hardening.mjs",
-    "test": "npm run check:secrets && npm run test:cloudflare && npm run test:hardening"
+    "test": "npm run check:secrets && npm run test:cloudflare && npm run test:hardening && npm run test:kokoro && npm run test:downloads && npm run test:desktop && npm run test:ducking && npm run test:cloudflare-ai && npm run test:perfect",
+    "test:kokoro": "tsx scripts/test-kokoro-voice.ts",
+    "test:downloads": "tsx scripts/test-downloads.ts",
+    "test:desktop": "tsx scripts/test-desktop.ts",
+    "test:ducking": "tsx scripts/test-voice-ducking.ts",
+    "test:cloudflare-ai": "node scripts/test-cloudflare-ai.mjs",
+    "test:perfect": "tsx scripts/test-atlas-perfect.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",
@@ -35,6 +41,7 @@
     "express": "^4.21.2",
     "firebase": "^13.5.1",
     "jszip": "^3.10.2",
+    "kokoro-js": "^1.2.1",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
     "react": "^19.0.1",
@@ -64,7 +71,6 @@
   "build": {
     "appId": "com.avanmakerspace.atlas",
     "productName": "Atlas",
-    "artifactName": "Atlas-${version}-${os}-${arch}.${ext}",
     "copyright": "Copyright Divine Akena, Avan Makerspace",
     "files": [
       "dist/**",
@@ -91,7 +97,8 @@
       "synopsis": "Desktop AI assistant you talk to",
       "description": "Atlas helps anybody who uses the internet: voice, planning with approval gates, files, email drafts, data tools, memory, and learning from feedback.",
       "icon": "public/pwa-512x512.png",
-      "maintainer": "Divine Akena, Avan Makerspace"
+      "maintainer": "Divine Akena, Avan Makerspace",
+      "artifactName": "Atlas-Linux-${arch}.${ext}"
     },
     "win": {
       "target": [
@@ -103,7 +110,9 @@
         }
       ],
       "icon": "public/pwa-512x512.png",
-      "publisherName": "Avan Makerspace"
+      "publisherName": "Avan Makerspace",
+      "artifactName": "Atlas-Windows-Setup.${ext}",
+      "signAndEditExecutable": false
     },
     "nsis": {
       "oneClick": false,
@@ -127,9 +136,11 @@
       ],
       "category": "public.app-category.productivity",
       "icon": "public/pwa-512x512.png",
-      "hardenedRuntime": true,
+      "hardenedRuntime": false,
       "gatekeeperAssess": false,
-      "darkModeSupport": true
+      "darkModeSupport": true,
+      "artifactName": "Atlas-macOS-${arch}.${ext}",
+      "identity": null
     },
     "dmg": {
       "title": "Atlas ${version}",

@@ -9,3 +9,10 @@ compatibility_flags = ["nodejs_compat"]
 
 [vars]
 ATLAS_HOSTING_PLATFORM = "cloudflare"
+
+# Free Atlas Cloud brain through Workers AI. No key in the repo.
+# For a deployed Pages project, also add a Workers AI binding named
+# AI in the Cloudflare dashboard for Production and Preview, then
+# redeploy. See docs/CLOUDFLARE.md.
+[ai]
+binding = "AI"

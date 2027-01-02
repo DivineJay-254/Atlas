@@ -39,15 +39,34 @@ Providers are only **OpenAI, Atlas Cloud, OpenRouter, Claude, Ollama, and local 
 - **Newcomers and learners** who want guidance while the work gets done, with clear approvals instead of silent automation.
 - **Anyone who cannot afford mistakes.** Atlas previews, asks, logs, and stops on command. That is the point.
 
-## Quick start
+## Quick start: download Atlas
 
-Download the release for your system and open Atlas. No account, no setup screens, and no API key are needed to start. Atlas opens in local mode with sensible defaults, ready to talk.
+Atlas is made for people who do not want technical setup. On the hosted Atlas page, use **Get Atlas on your laptop**, or pick your computer here:
 
-1. Open Atlas.
-2. Tap the mic button or press Alt plus Space.
-3. Say: **Run demo.**
-4. Watch Atlas clean, validate, and queue a sample data task, start to finish.
-5. Then say: **Make a plan to organize my Downloads.** Review the steps. Say **run the plan**, and approve each gated step.
+| Your computer | Download |
+| --- | --- |
+| Windows 10 or 11 | [Atlas for Windows](https://github.com/DivineJay-254/Atlas/releases/latest/download/Atlas-Windows-Setup.exe) |
+| Mac with Apple silicon, M1 to M4 | [Atlas for Mac, Apple silicon](https://github.com/DivineJay-254/Atlas/releases/latest/download/Atlas-macOS-arm64.dmg) |
+| Mac with Intel | [Atlas for Mac, Intel](https://github.com/DivineJay-254/Atlas/releases/latest/download/Atlas-macOS-x64.dmg) |
+| Linux, most computers | [Atlas for Linux, AppImage](https://github.com/DivineJay-254/Atlas/releases/latest/download/Atlas-Linux-x64.AppImage) |
+| Ubuntu or Debian | [Atlas for Linux, Debian package](https://github.com/DivineJay-254/Atlas/releases/latest/download/Atlas-Linux-x64.deb) |
+
+1. Download the file for your computer.
+2. Install it. On Windows, open the installer and follow the steps. On Mac, open the file and drag Atlas into Applications. On Linux, open the AppImage, or install the Debian package.
+3. Open Atlas and sign in with Google.
+4. Tap the mic button or press Alt plus Space, then talk in normal words.
+
+That is the whole setup. You do not need an API key, a terminal, or any other account. Atlas is already set up for you.
+
+Chromebook users should use the hosted Atlas in the browser, or install it as a web app from the browser menu. The desktop files above are for Windows, Mac, and Linux computers.
+
+Beta installers are not code signed yet, so Windows or Mac may warn that the publisher is unknown. Only continue if you downloaded Atlas from the hosted Atlas page or the official Atlas GitHub release. On Windows choose **More info**, then **Run anyway**. On Mac, right click Atlas, choose **Open**, then confirm. See [docs/DOWNLOAD.md](docs/DOWNLOAD.md) for plain install help and release notes for maintainers.
+
+Try this first:
+
+1. Say: **Run demo.**
+2. Watch Atlas clean, validate, and queue a sample data task, start to finish.
+3. Then say: **Make a plan to organize my Downloads.** Review the steps. Say **run the plan**, and approve each gated step.
 
 Run from source, with Node.js 20 or newer:
 
@@ -182,13 +201,19 @@ With clear consent at sign in, Atlas counts every login, so the admin can see to
 
 First run shows a short onboarding tour. More also holds starter templates in English and Swahili, plugin skills, accessibility options (large text, high contrast, reduce motion), language choice, and crash reporting consent, which is off by default. Swahili covers sign in, the tour, templates, and settings, and voice recognition follows the chosen language.
 
+Teach mode, undo for file and data actions, offline Ollama guidance, and proactive local reminders are covered in [docs/TEACH_UNDO_OFFLINE_REMINDERS.md](docs/TEACH_UNDO_OFFLINE_REMINDERS.md). Say teach me JavaScript, remind me in 20 minutes to take a break, how does the offline brain work, or undo.
+
 Offline, Atlas loads from cache, read only answers fall back to the last good copy, and messages sent offline queue on the device and send when the connection returns.
 
 Plugin skills are declarative prompt manifests, never arbitrary code. See `docs/PLUGINS.md`.
 
-## Installers
+## Installers and releases
 
-Atlas is packaged like a normal desktop app. Install, open, talk. First run needs no account and no key.
+For users, the download links in Quick start always point to the newest GitHub release. The hosted Atlas page shows the same choices, marks the file for the visitor computer, and explains install, Google sign in, and the unsigned beta warning in plain words.
+
+For maintainers, `.github/workflows/release.yml` builds the Windows, macOS, and Linux installers. Push a tag that matches `package.json`, for example `v1.1.0`, to publish a release. Or run the workflow by hand with that tag. Manual runs create a draft unless **publish** is ticked. The workflow checks the tag, runs lint and tests, builds on Windows, macOS, and Linux runners, checks the five expected installer names, adds `SHA256SUMS.txt`, and writes plain download notes.
+
+Stable installer names are set in `package.json` and listed in `src/services/downloads.ts`. Keep both in step, or the latest download links will break.
 
 ```bash
 npm run dist:win    # Windows NSIS installer, choose folder, desktop shortcut
@@ -197,9 +222,9 @@ npm run dist:linux  # Linux AppImage and deb package
 npm run package     # Unpacked build for testing
 ```
 
-Release builds should be code signed on Windows and signed plus notarized on macOS before wide release. See `SECURITY.md`.
+Beta installers are unsigned on purpose until certificates are ready. The workflow sets `CSC_IDENTITY_AUTO_DISCOVERY=false`, Windows executable signing is off in `package.json`, and macOS identity is null. Release builds should be code signed on Windows and signed plus notarized on macOS before wide release. See `SECURITY.md`.
 
-Packaged builds check GitHub releases for updates, ask before downloading, and ask again before restarting to install. Publish configuration lives in `package.json` under `build.publish`. Set `ATLAS_AUTO_UPDATE=off` to disable update checks.
+Packaged builds check GitHub releases for updates, ask before downloading, and ask again before restarting to install. Publish configuration lives in `package.json` under `build.publish`, and the release workflow uploads the update metadata files beside the installers. Set `ATLAS_AUTO_UPDATE=off` to disable update checks.
 
 ## Atlas Cloud health
 
@@ -241,7 +266,7 @@ Atlas improves from feedback, in the open:
 
 ## Beta testers
 
-Open the **Beta** tab in Atlas. Run the demo, try one real goal, then send feedback. Beta guidance is in `docs/BETA_TESTERS.md`. The first goal is simple: ten real people, ten real tasks, fix what breaks, then grow.
+Open the **Beta** tab in Atlas. Run the demo, try one real goal, then send feedback. Beta guidance is in `docs/BETA_TESTERS.md`. Owner steps for durable KV storage, secret rotation, Google verification, installer signing, and the beta loop are in `docs/OWNER_CHECKLIST.md`. The first goal is simple: ten real people, ten real tasks, fix what breaks, then grow.
 
 ## Data work
 
@@ -323,4 +348,4 @@ npm run package
 
 Atlas is built by Divine Akena, founder of Avan Makerspace, a community makerspace in Kakuma refugee camp, Kenya, helping people learn technology. Atlas carries that same idea to the desktop: powerful tools, explained plainly, with the person always in control.
 
-Download Atlas, open it, and say **run demo**. Then give it a real goal.
+Download Atlas, open it, sign in with Google, and say **run demo**. Then give it a real goal.

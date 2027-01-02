@@ -31,6 +31,8 @@ import {
   validateCsv,
   type ComputerAction,
 } from './src/services/computerUse.ts';
+import { listUndo, undoLastAction } from './src/services/undoJournal.ts';
+import { createTeachSession, offlineGuidance, parseReminder, parseTeachCommand, reminderReply, teachPrompt } from './src/services/atlasPerfect.ts';
 import {
   approveStep,
   createTask,
@@ -2378,7 +2380,8 @@ async function executeServerTool(name: string, args: any): Promise<any> {
     }
 
     case 'undo_last_action': {
-      return undoLastOsAction();
+      const undone = undoLastAction();
+      return undone.status === 'empty' ? undoLastOsAction() : undone;
     }
 
     case 'run_protocol': {
@@ -2863,6 +2866,20 @@ async function handleLocalFeature(message: string, title: string): Promise<any |
       ? `Opening ${openMatch[1]}.`
       : `I could not open ${openMatch[1]}. ${out.message || ''}`;
     return { reply, computer: out, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
+  }
+  if (/^(undo|undo that|undo last action|put it back)$/.test(lower.trim())) {
+    const undone = undoLastAction();
+    const result = undone.status === 'empty' ? undoLastOsAction() : undone;
+    return { reply: result.message || 'Nothing to undo.', undo: result, toolCalls: [], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
+  }
+  const reminder = parseReminder(message);
+  if (reminder) {
+    const reply = `${reminderReply({ ...reminder, id: 'local', createdAt: new Date().toISOString() })} Open Atlas in the browser to save proactive reminders on this device.`;
+    return { reply, reminder, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
+  }
+  if (/(offline brain|work offline|ollama|no internet)/.test(lower)) {
+    const ollama = await detectOllamaServer();
+    return { reply: offlineGuidance({ online: true, provider: selectedProviderId(), ollama, platform: process.platform }), ollama, toolCalls: [], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
   }
   if (/(data tools|csv|clean data|annotate|labelling|labeling)/.test(lower)) {
     const reply = `Data tools are ready. Send a CSV to POST /api/data/csv with operation clean, validate, or annotate. Clean trims and dedupes. Validate checks required columns and email format. Annotate exports a labelling queue with atlas_label and atlas_status columns.`;
@@ -3388,7 +3405,11 @@ app.post('/api/chat', async (req: Request, res: Response) => {
     lastIntent: String(req.body?.context?.lastIntent || ''),
   });
   const understood = understandMessage(message, context);
-  const command = understood.command;
+  let command = understood.command;
+  const teachCommand = parseTeachCommand(message);
+  if (teachCommand?.action === 'start') {
+    command = teachPrompt(createTeachSession(teachCommand.topic || 'software engineering'), 'start');
+  }
   const startedAt = Date.now();
   const finish = (payload: any) => {
     const reply = String(payload.reply || '');
@@ -3423,7 +3444,7 @@ app.post('/api/chat', async (req: Request, res: Response) => {
     learningContextForPrompt(),
   ].filter(Boolean).join('\n\n');
 
-  if (requestedProviderRaw === 'cloud') {
+  if (requestedProviderRaw === 'cloud' && String(providerSettings?.cloudUrl || process.env.ATLAS_CLOUD_URL || '').trim()) {
     try {
       const out = await cloudProxy('/api/cloud/chat', providerSettings, {
         message: command,
@@ -3438,7 +3459,7 @@ app.post('/api/chat', async (req: Request, res: Response) => {
     }
   }
 
-  if (activeProvider !== 'local' && requestedProviderRaw !== 'cloud') {
+  if (activeProvider !== 'local') {
     try {
       const execute = async (toolName: string, toolArgs: Record<string, any>) => {
         const args = { ...(toolArgs || {}), ...(toolName === 'get_weather' && deviceCoords ? deviceCoords : {}) };
@@ -3618,6 +3639,35 @@ app.get('/api/computer/status', async (_req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
   return res.json({ status: 'success', computer: await computerUseStatus() });
 });
+async function detectOllamaServer() {
+  const baseUrl = String(process.env.OLLAMA_BASE_URL || 'http://localhost:11434').replace(/\/v1\/?$/, '').replace(/\/$/, '');
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1800);
+    const res = await fetch(`${baseUrl}/api/tags`, { signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) return { reachable: false, models: [] as string[], baseUrl, error: `Ollama answered ${res.status}` };
+    const data: any = await res.json().catch(() => ({}));
+    const models = Array.isArray(data?.models)
+      ? data.models.map((m: any) => String(m?.name || m?.model || '')).filter(Boolean).slice(0, 20)
+      : [];
+    return { reachable: true, models, baseUrl };
+  } catch (err: any) {
+    return { reachable: false, models: [] as string[], baseUrl, error: String(err?.message || err).slice(0, 160) };
+  }
+}
+app.get('/api/ollama/status', async (_req: Request, res: Response) => {
+  const ollama = await detectOllamaServer();
+  return res.json({ status: 'success', ollama, guidance: offlineGuidance({ online: true, provider: selectedProviderId(), ollama, platform: process.platform }) });
+});
+app.get('/api/undo/list', (req: Request, res: Response) => {
+  return res.json({ status: 'success', undo: listUndo(Number(req.query.limit || 10)) });
+});
+app.post('/api/undo', (_req: Request, res: Response) => {
+  const undone = undoLastAction();
+  const result = undone.status === 'empty' ? undoLastOsAction() : undone;
+  return res.json({ status: result.status || 'success', undo: result, message: result.message });
+});
 app.post('/api/computer/action', async (req: Request, res: Response) => {
   const action = String(req.body?.action || '') as ComputerAction;
   const out = await executeComputerAction(action, req.body?.args || {}, req.body?.approved === true);
@@ -3772,7 +3822,7 @@ app.get('/api/cloud/health', (_req: Request, res: Response) => {
 // There is no send endpoint. Microsoft remains a setup scaffold.
 app.get('/api/version', (_req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
-  return res.json({ status: 'ok', version: '2027.01.02.2', voiceVersion: 2, timestamp: new Date().toISOString() });
+  return res.json({ status: 'ok', version: '2027.01.02.8', voiceVersion: 3, timestamp: new Date().toISOString() });
 });
 app.get('/api/connections', async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');

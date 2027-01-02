@@ -69,6 +69,10 @@ If you find a security problem in Atlas, contact the publisher privately with st
 
 ## Still needs the owner
 
+Step by step owner guidance for KV storage, secret rotation, Google
+verification, signing, desktop testing, and the beta loop lives in
+[docs/OWNER_CHECKLIST.md](docs/OWNER_CHECKLIST.md).
+
 - Rotate every key that was ever committed, including anything in
   the December 2026 GitHub secret alert. Deleting files does not
   clean Git history. Rewrite history or replace the repo before a
