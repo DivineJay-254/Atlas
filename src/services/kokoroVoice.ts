@@ -177,7 +177,7 @@ export async function speakWithKokoro(
   pref: VoicePreference,
   options: KokoroSpeakOptions = {},
 ): Promise<boolean> {
-  const chunks = speechChunks(text, 220);
+  const chunks = speechChunks(text, 150);
   if (!chunks.length) return false;
   try {
     const tts = await loadKokoro();

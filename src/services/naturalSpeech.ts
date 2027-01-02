@@ -83,7 +83,7 @@ export function describeVoice(voice: SpeechSynthesisVoice | null): string {
 
 // Voices often load late. Wait briefly for the good ones instead of
 // grabbing the first robotic default.
-export function loadVoices(timeoutMs = 2600): Promise<SpeechSynthesisVoice[]> {
+export function loadVoices(timeoutMs = 700): Promise<SpeechSynthesisVoice[]> {
   return new Promise((resolve) => {
     if (!('speechSynthesis' in window)) return resolve([]);
     const synth = window.speechSynthesis;
@@ -91,7 +91,7 @@ export function loadVoices(timeoutMs = 2600): Promise<SpeechSynthesisVoice[]> {
     // Do not settle for a lone robotic default. Give natural and
     // online voices a moment to arrive, which is the usual reason
     // Atlas sounded flat on first load.
-    if (ready.length > 3 && rankVoices(ready)[0] && scoreVoice(rankVoices(ready)[0]) >= 55) return resolve(ready);
+    if (ready.length > 0 && rankVoices(ready)[0] && scoreVoice(rankVoices(ready)[0]) >= 45) return resolve(ready);
     let done = false;
     const finish = () => {
       if (done) return;
@@ -175,8 +175,8 @@ export function speechChunks(text: string, maxLen = 180): string[] {
 export function naturalProsody(index: number, total: number): { rate: number; pitch: number; pauseAfterMs: number } {
   const isLast = index === total - 1;
   return {
-    rate: isLast ? 0.95 : 0.97 + (index % 3) * 0.015,
+    rate: isLast ? 0.98 : 1.0 + (index % 3) * 0.015,
     pitch: 1.0 + ((index % 3) - 1) * 0.02,
-    pauseAfterMs: isLast ? 0 : 260,
+    pauseAfterMs: isLast ? 0 : 130,
   };
 }
