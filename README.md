@@ -4,7 +4,7 @@
 
 Most assistants answer questions. Atlas does work. Ask it to organize your Downloads, clean a client spreadsheet, draft an email, check your system, or open your browser and get started. Atlas shows you the plan first, pauses before it clicks, types, or moves a file, and reports back what it did. Nothing happens behind your back. Every action is written to an audit log you can read.
 
-Atlas is for anybody who uses the internet and needs help: students, creators, small business owners, freelancers, newcomers, job seekers, parents, and busy people at home. It was built by Divine Akena, founder of Avan Makerspace, from real data work, so data tools are first class too. Data is one strength, not the limit. Atlas has a brain that thinks, plans, learns from feedback, and improves.
+Atlas is for anybody who uses the internet and needs help: students, creators, small business owners, freelancers, newcomers, job seekers, parents, busy people at home, and developers who want a voice first pair programmer on their own desktop. It was built by Divine Akena, founder of Avan Makerspace, from real data work, so data tools are first class too. Data is one strength, not the limit. Atlas has a brain that thinks, plans, learns from feedback, and improves.
 
 ## What Atlas does
 
@@ -20,6 +20,7 @@ Atlas is for anybody who uses the internet and needs help: students, creators, s
 - **Email and calendar connections.** Real Google Gmail and Calendar OAuth, server side, with encrypted tokens. Atlas reads and drafts. There is no send endpoint, so sending stays your action.
 - **Daily essentials.** System check with live CPU, memory, disk, and battery. Morning briefing. Focus timer. Computer vision with camera or screen capture.
 - **Code help in any language**, market analysis help where you approve every trade, and a skills registry that lists exactly what Atlas can do.
+- **Developer mode, off by default.** Turn it on in Settings for code review, debugging, test planning, Git and GitHub hygiene, docs help, a local project scan by file name only, and terminal commands that show a risk preview and need approval of the exact command before Atlas runs anything. Ordinary users never need to see it.
 
 ## Talk normally. Atlas keeps context and recovers.
 
@@ -37,7 +38,21 @@ Providers are only **OpenAI, Atlas Cloud, OpenRouter, Claude, Ollama, and local 
 - **Small business owners and solo operators** buried in email, files, and spreadsheets.
 - **Creators and students** who want a voice first helper that can actually operate the computer.
 - **Newcomers and learners** who want guidance while the work gets done, with clear approvals instead of silent automation.
+- **Developers** who want review, debugging, tests, Git, docs, and approved terminal checks by voice or typing, on their own machine, without giving up control.
 - **Anyone who cannot afford mistakes.** Atlas previews, asks, logs, and stops on command. That is the point.
+
+## Atlas for developers, and for everybody else
+
+Atlas is not only a developer tool, and it is not only for non technical users. The same Atlas that helps a parent organize files or a freelancer clean a spreadsheet can help a developer review code, find a bug, plan tests, write docs, and keep Git history clean.
+
+Developer mode is opt in and off by default, so the first run stays simple: install, sign in, talk. When a developer turns it on in Settings, Atlas adds:
+
+- Prompt shortcuts for code review, debugging, tests, Git and GitHub, docs, and explaining code like a lecturer.
+- A project scan that reads file names only, plus package.json script and dependency names when present. Code files are not read or uploaded by the scan.
+- Terminal command preview with a plain risk label. The exact command must be approved before it runs, editing clears approval, dangerous patterns are blocked from the panel, and local permissions plus Safe Mode still apply.
+- The same approval gates, audit log, undo where available, and emergency stop as the rest of Atlas.
+
+That is the advantage: one assistant for everyday computer work and serious building, with control staying with the person at the keyboard.
 
 ## Quick start: download Atlas
 
