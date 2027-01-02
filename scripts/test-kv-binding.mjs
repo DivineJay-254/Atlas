@@ -1,0 +1,12 @@
+import assert from 'node:assert/strict';
+import { kvCommand, kvStoreInfo, setCloudflareKvBinding } from '../api/_kv.js';
+import { betaStoreInfo } from '../api/_beta.js';
+const data = new Map();
+setCloudflareKvBinding({ get: async (k) => data.get(k) ?? null, put: async (k, v) => data.set(k, v), delete: async (k) => data.delete(k) });
+assert.equal(kvStoreInfo().store, 'cloudflare-kv');
+assert.equal(betaStoreInfo().durable, true);
+await kvCommand(['SET', 'x', '1', 'EX', '60']);
+assert.equal(await kvCommand(['GET', 'x']), '1');
+await kvCommand(['DEL', 'x']);
+assert.equal(await kvCommand(['GET', 'x']), null);
+console.log('kv binding ok');
