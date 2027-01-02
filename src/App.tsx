@@ -723,7 +723,7 @@ export default function App() {
       online: nav.onLine,
       connection: nav.connection?.effectiveType || '',
     });
-    if ((res.data as any)?.hosted || (res.data as any)?.mode === 'vercel' || !specs) {
+    if ((res.data as any)?.hosted || ['vercel', 'cloudflare'].includes((res.data as any)?.mode) || !specs) {
       setHostedMode(true);
       setSystemSpecs(null);
       return;
@@ -1463,7 +1463,7 @@ export default function App() {
       const data = res.data;
       let replyText = data?.reply || `Done.`;
       if (res.recovered) replyText += ' I recovered after a retry, so nothing was lost.';
-      if (data?.mode === 'vercel' && /(system|briefing)/i.test(text)) {
+      if (['vercel', 'cloudflare'].includes(data?.mode) && /(system|briefing)/i.test(text)) {
         replyText += ` Browser info: ${browserInfo.cores ?? 'unknown'} cores, device memory estimate ${browserInfo.deviceMemoryGb ?? 'unknown'} GB, battery ${browserInfo.batteryPercent ?? 'unknown'} percent${browserInfo.charging ? ', charging' : ''}, ${browserInfo.online ? 'online' : 'offline'}${browserInfo.connection ? `, connection ${browserInfo.connection}` : ''}.`;
       }
       if (data?.focus) {
