@@ -69,6 +69,12 @@ import {
   isToolAllowedByPermissions,
 } from './services/desktopBridge';
 import { safeFetchJson } from './utils/safeFetchJson';
+import { ProviderSettingsPanel } from './components/ProviderSettingsPanel';
+import {
+  loadProviderSettings,
+  providerRequestSettings,
+  type ProviderSettings,
+} from './services/providerSettings';
 import {
   AtlasModelId,
   AtlasPermissions,
@@ -120,6 +126,11 @@ export default function App() {
 
   const [commanderTitle, setCommanderTitle] = useState<'Sir' | 'Madam'>('Sir');
   const [atlasModel, setAtlasModel] = useState<AtlasModelId>('gemini-4-hydrogen');
+  const [providerSettings, setProviderSettings] = useState<ProviderSettings>(() => loadProviderSettings());
+  const providerSettingsRef = useRef(providerSettings);
+  providerSettingsRef.current = providerSettings;
+  const authTokenRef = useRef('');
+  authTokenRef.current = authSession.accessToken || '';
   const [voicePitchHz, setVoicePitchHz] = useState<number>(128);
   const [status, setStatus] = useState<'IDLE' | 'LISTENING' | 'COMPUTING' | 'SPEAKING'>('IDLE');
   const [isAudioMuted, setIsAudioMuted] = useState(false);
@@ -485,7 +496,14 @@ export default function App() {
         const res = await fetch('/api/tts/speak', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text, commanderTitle }),
+          body: JSON.stringify({
+            text,
+            commanderTitle,
+            providerSettings: (() => {
+              const req = providerRequestSettings(providerSettingsRef.current);
+              return req ? { ...req, authToken: authTokenRef.current } : undefined;
+            })(),
+          }),
         });
 
         const contentType = (res.headers.get('content-type') || '').toLowerCase();
@@ -1336,6 +1354,10 @@ export default function App() {
           screenFrame: activeFrame,
           permissions,
           safeMode,
+          providerSettings: (() => {
+            const req = providerRequestSettings(providerSettingsRef.current);
+            return req ? { ...req, authToken: authTokenRef.current } : undefined;
+          })(),
         }),
       });
 
@@ -1863,6 +1885,16 @@ export default function App() {
 
         {activeTab === 'settings' && (
           <div className="space-y-3 text-xs font-mono">
+            <ProviderSettingsPanel
+              settings={providerSettings}
+              authToken={authSession.accessToken || ''}
+              signedIn={authSession.user.provider === 'google'}
+              onChange={setProviderSettings}
+              onTestVoice={() => {
+                setIsAudioMuted(false);
+                void playSpeech('test-voice', `Hello, ${commanderTitle}. Atlas voice is working. Ask me anything, or say run demo.`);
+              }}
+            />
             <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between">
               <span className="text-slate-300">Reasoning Model</span>
               <select
@@ -2633,6 +2665,24 @@ export default function App() {
               >
                 <HardDrive className="w-3.5 h-3.5 text-cyan-400" />
                 <span>Data Tools</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleSendDirective('Run demo')}
+                className="px-3.5 py-1.5 rounded-xl glass-pill-control text-xs text-slate-200 hover:text-cyan-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Play className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Run Demo</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleSendDirective('What can you do')}
+                className="px-3.5 py-1.5 rounded-xl glass-pill-control text-xs text-slate-200 hover:text-cyan-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Skills</span>
               </button>
 
               <button
