@@ -15,6 +15,9 @@ environment, never in the repo or chat.
 - Authorized redirect URI:
   `https://atlas-divinejay.pages.dev/api/connections/google/callback`
 - Firebase authorized domain: `atlas-divinejay.pages.dev`
+- Support email: owner to confirm one monitored address and use the
+  same address on the consent screen, privacy policy contact, and
+  Google Cloud project. Do not submit with a placeholder.
 
 If a custom domain replaces the pages.dev host, update every value
 above, the Google Cloud client, Firebase authorized domains, and
@@ -23,9 +26,12 @@ redeploy and retest sign in and Connect Google.
 
 ## Scopes, smallest useful set
 
+These are the exact scope strings Atlas requests in
+`api/_google.js`. A test keeps this list and the code in sync.
+
 - `openid`
-- `https://www.googleapis.com/auth/userinfo.email`
-- `https://www.googleapis.com/auth/userinfo.profile`
+- `email`
+- `profile`
 - `https://www.googleapis.com/auth/gmail.readonly`
 - `https://www.googleapis.com/auth/gmail.compose`
 - `https://www.googleapis.com/auth/calendar.readonly`
@@ -51,6 +57,14 @@ edit, or delete events.
 Token storage: Google tokens are encrypted with AES-256-GCM before
 storage. Disconnect deletes stored tokens and asks Google to revoke
 access.
+
+## Limited Use disclosure
+
+The privacy policy carries this disclosure for Google user data:
+Atlas use and transfer of information received from Google APIs
+will adhere to the Google API Services User Data Policy, including
+the Limited Use requirements. Keep that sentence in the live
+privacy policy while Gmail scopes are requested.
 
 ## Demo video script for Google review
 
