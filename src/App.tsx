@@ -89,10 +89,24 @@ import {
 
 type DrawerTab = 'feed' | 'controls' | 'skills' | 'settings';
 
+const LOCAL_GUEST_SESSION: AuthSession = {
+  user: {
+    id: 'local-guest',
+    email: 'local@atlas',
+    displayName: 'Atlas User',
+    provider: 'local',
+    createdAt: new Date().toISOString(),
+    lastSignInAt: new Date().toISOString(),
+  },
+  accessToken: '',
+  expiresAt: Number.MAX_SAFE_INTEGER,
+};
+
 export default function App() {
   // Google-only Firebase Authentication
-  const [authSession, setAuthSession] = useState<AuthSession | null>(null);
-  const [authReady, setAuthReady] = useState(false);
+  const [authSession, setAuthSession] = useState<AuthSession>(LOCAL_GUEST_SESSION);
+  const [authReady, setAuthReady] = useState(true);
+  const [showOptionalSignIn, setShowOptionalSignIn] = useState(false);
   const [permissions, setPermissions] = useState<AtlasPermissions>(() => ({
     ...DEFAULT_PERMISSIONS,
   }));
@@ -157,7 +171,7 @@ export default function App() {
       id: 'init-1',
       role: 'assistant',
       content:
-        'Atlas Co-Pilot armed, sir. Unrestricted execution, always-on wake word, and continuous daily self-learning are active.',
+        'Atlas is ready. Tap the mic or press Alt plus Space and speak, or type a command. Sign in and extra setup are optional.',
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       commanderTitle: 'Sir',
       modelUsed: 'gemini-4-hydrogen',
@@ -241,14 +255,15 @@ export default function App() {
     let active = true;
     const unsubscribe = authService.onAuthStateChange((session, firebaseUser) => {
       if (!active) return;
-      setAuthSession(session);
       setAuthReady(true);
       if (!session || !firebaseUser) {
-        onboardingCompletedRef.current = false;
+        setAuthSession((current) => current.user.provider === 'google' ? LOCAL_GUEST_SESSION : current);
         setIsPermissionsOpen(false);
         setIsPermissionsOnboarding(false);
         return;
       }
+      setAuthSession(session);
+      setShowOptionalSignIn(false);
 
       loadOrCreateUserSettings(firebaseUser)
         .then((saved) => {
@@ -259,12 +274,7 @@ export default function App() {
             setCommanderTitle(saved.commanderTitle);
           }
           onboardingCompletedRef.current = saved.onboardingCompleted;
-          if (!saved.onboardingCompleted) {
-            setIsPermissionsOnboarding(true);
-            setIsPermissionsOpen(true);
-          } else {
-            setIsPermissionsOnboarding(false);
-          }
+          setIsPermissionsOnboarding(false);
         })
         .catch((err) => {
           console.error('Failed to load user settings from Firestore:', err);
@@ -307,7 +317,7 @@ export default function App() {
     setIsPermissionsOpen(false);
     setIsLogDrawerOpen(false);
     setIsDrawerOpen(false);
-    setAuthSession(null);
+    setAuthSession(LOCAL_GUEST_SESSION);
   }, []);
 
   const handleBargeInRef = useRef<(() => void) | null>(null);
@@ -975,7 +985,7 @@ export default function App() {
     }
 
     if (!navigator.mediaDevices?.getDisplayMedia) {
-      setVisionStatusNote('Display capture blocked — use Upload Frame.');
+      setVisionStatusNote('Display capture blocked. use Upload Frame.');
       return;
     }
 
@@ -994,7 +1004,7 @@ export default function App() {
       setVisionStatusNote('Live vision feed active.');
       setTimeout(() => captureFrameFromVideo(), 400);
     } catch {
-      setVisionStatusNote('Screen share cancelled — upload a frame instead.');
+      setVisionStatusNote('Screen share cancelled. upload a frame instead.');
     }
   };
 
@@ -1128,7 +1138,7 @@ export default function App() {
     ) {
       setInputDirective('');
       handleBargeIn();
-      voice.muteMic('Mic muted ("shut up") — tap orb or say/type "mic on"');
+      voice.muteMic('Mic muted ("shut up"). tap orb or say/type "mic on"');
       setMessages((prev) => [
         ...prev,
         {
@@ -1337,7 +1347,7 @@ export default function App() {
     if (res?.status === 'awaiting_approval') {
       return {
         status: 'blocked',
-        stdout: 'Held by Safe Mode — click Approve in the confirmation modal to execute.',
+        stdout: 'Held by Safe Mode. click Approve in the confirmation modal to execute.',
       };
     }
     return res;
@@ -1912,8 +1922,15 @@ export default function App() {
     );
   }
 
-  if (!authSession) {
-    return <AuthScreen onAuthenticated={(session) => setAuthSession(session)} />;
+  if (showOptionalSignIn) {
+    return (
+      <div className="relative">
+        <AuthScreen onAuthenticated={(session) => { setAuthSession(session); setShowOptionalSignIn(false); }} />
+        <button type="button" onClick={() => setShowOptionalSignIn(false)} className="fixed top-4 right-4 z-20 px-3 py-2 rounded-xl bg-slate-900 text-slate-200 text-xs cursor-pointer">
+          Continue without signing in
+        </button>
+      </div>
+    );
   }
 
   return (
@@ -2027,7 +2044,7 @@ export default function App() {
                     ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
                     : 'bg-slate-900 border-slate-700 text-slate-400'
                 }`}
-                title={voice.isMicActive ? 'Mute microphone' : 'Activate microphone'}
+                title={voice.isMicActive ? 'Stop listening' : 'Push to talk. Alt plus Space'}
               >
                 {voice.isMicActive ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
               </button>
@@ -2182,7 +2199,7 @@ export default function App() {
                     setIsPermissionsOpen(true);
                   }}
                   className="flex items-center gap-2 px-2 py-1 rounded-xl glass-pill-control cursor-pointer"
-                  title={`${authSession.user.displayName} (${authSession.user.email}) — Click to manage permissions`}
+                  title={`${authSession.user.displayName} (${authSession.user.email}). Click to manage permissions`}
                 >
                   {authSession.user.avatarUrl ? (
                     <img
@@ -2202,10 +2219,10 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => void handleSignOut()}
+                  onClick={() => authSession.user.provider === 'google' ? void handleSignOut() : setShowOptionalSignIn(true)}
                   className="p-2 rounded-xl glass-pill-control text-slate-400 hover:text-red-300 cursor-pointer"
-                  title="Sign Out"
-                  aria-label="Sign Out"
+                  title={authSession.user.provider === 'google' ? 'Sign out' : 'Optional sign in'}
+                  aria-label={authSession.user.provider === 'google' ? 'Sign out' : 'Optional sign in'}
                 >
                   <LogOut className="w-4 h-4" />
                 </button>
@@ -2376,8 +2393,8 @@ export default function App() {
                       : 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200 glow-cyan-sm'
                     : 'bg-slate-900/80 border-slate-700/80 text-slate-400 hover:text-cyan-200 hover:border-cyan-400/50'
                 }`}
-                title={voice.isMicActive ? 'Mute microphone' : 'Activate microphone'}
-                aria-label={voice.isMicActive ? 'Mute microphone' : 'Activate microphone'}
+                title={voice.isMicActive ? 'Stop listening' : 'Push to talk. Alt plus Space'}
+                aria-label={voice.isMicActive ? 'Stop listening' : 'Push to talk'}
               >
                 {voice.isMicActive ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
               </button>

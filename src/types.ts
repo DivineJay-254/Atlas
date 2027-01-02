@@ -249,7 +249,7 @@ export interface AtlasUserProfile {
   email: string;
   displayName: string;
   avatarUrl?: string;
-  provider: 'google';
+  provider: 'google' | 'local';
   createdAt: string;
   lastSignInAt: string;
 }
