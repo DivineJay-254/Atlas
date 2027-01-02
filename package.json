@@ -110,9 +110,9 @@
         }
       ],
       "icon": "public/pwa-512x512.png",
-      "publisherName": "Avan Makerspace",
-      "artifactName": "Atlas-Windows-Setup.${ext}",
-      "signAndEditExecutable": false
+    
+      "artifactName": "Atlas-Windows-Setup.${ext}"
+    
     },
     "nsis": {
       "oneClick": false,
