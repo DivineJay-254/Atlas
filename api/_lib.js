@@ -33,3 +33,158 @@ export function briefing() {
   const now = new Date();
   return `Morning briefing. It is ${now.toLocaleString('en-CA', { timeZone: 'America/Halifax' })} in Halifax. ${hostedNote} Email, calendar, and weather are not connected in this hosted copy. Focus timer and computer vision capture work in your browser.`;
 }
+export const hostedSkills = [
+  'Voice conversation', 'Morning briefing', 'Focus timer', 'Computer vision',
+  'Email drafts', 'Demo mode', 'System check (local Atlas)', 'Computer control (local Atlas)',
+  'File organizer (local Atlas)', 'Data cleaning (local Atlas)', 'Data validation (local Atlas)',
+  'Annotation queue (local Atlas)', 'Task planner (local Atlas)', 'Task queue (local Atlas)', 'Memory notes (local Atlas)',
+];
+export function demoResult() {
+  const sampleCsv = [
+    'name,email,city,signup_date',
+    'Amara Osei,amara@example.com,Halifax,2027-01-02',
+    '  Ben Carter , ben@example.com ,Dartmouth,2027-01-02',
+    'Amara Osei,amara@example.com,Halifax,2027-01-02',
+    'Chidi Nwosu,chidi-at-example.com,,2027-01-03',
+    'Dana Lee,dana@example.com,Halifax,2027-01-03',
+  ].join('\n');
+  const cleanedCsv = [
+    'name,email,city,signup_date',
+    'Amara Osei,amara@example.com,Halifax,2027-01-02',
+    'Ben Carter,ben@example.com,Dartmouth,2027-01-02',
+    'Chidi Nwosu,chidi-at-example.com,,2027-01-03',
+    'Dana Lee,dana@example.com,Halifax,2027-01-03',
+  ].join('\n');
+  const annotationCsv = cleanedCsv.split('\n').map((line, i) => i === 0 ? `${line},atlas_label,atlas_status` : `${line},,pending`).join('\n');
+  const summary = 'Demo complete. Atlas cleaned 5 sample rows down to 4, removed 1 duplicate, found 2 data issues to review, and built a labelling queue with 4 rows. That is the same pipeline Atlas runs on real client data.';
+  return {
+    status: 'success', demo: true, mode: 'vercel', sampleCsv,
+    rowsIn: 5, rowsOut: 4, duplicatesRemoved: 1, cleanedCsv,
+    validation: { valid: false, issueCount: 2, issues: [
+      { row: 4, column: 'email', issue: 'Invalid email format' },
+      { row: 4, column: 'city', issue: 'Required value missing' },
+    ] },
+    annotationQueue: { rows: 4, labels: ['new', 'returning', 'needs_review'], csv: annotationCsv },
+    summary,
+    nextSteps: ['Run Atlas locally to clean, validate, and queue your real CSV data.', 'Say what can you do for the full skills list.'],
+  };
+}
+
+// Provider choice for the hosted copy. Keys live in server environment
+// variables only, for example in Vercel project settings. Status responses
+// never include key values. With nothing configured, hosted Atlas answers
+// in local mode.
+const HOSTED_PROVIDERS = {
+  gemini: { label: 'Google Gemini', keyEnv: 'GEMINI_API_KEY', modelEnv: 'GEMINI_MODEL', def: 'gemini-2.5-flash' },
+  openai: { label: 'OpenAI', keyEnv: 'OPENAI_API_KEY', modelEnv: 'OPENAI_MODEL', def: 'gpt-4o-mini', base: 'https://api.openai.com/v1' },
+  anthropic: { label: 'Anthropic Claude', keyEnv: 'ANTHROPIC_API_KEY', modelEnv: 'ANTHROPIC_MODEL', def: 'claude-3-5-sonnet-latest', base: 'https://api.anthropic.com/v1' },
+  openrouter: { label: 'OpenRouter', keyEnv: 'OPENROUTER_API_KEY', modelEnv: 'OPENROUTER_MODEL', def: 'openai/gpt-4o-mini', base: 'https://openrouter.ai/api/v1' },
+  groq: { label: 'Groq', keyEnv: 'GROQ_API_KEY', modelEnv: 'GROQ_MODEL', def: 'llama-3.3-70b-versatile', base: 'https://api.groq.com/openai/v1' },
+  ollama: { label: 'Ollama (local)', keyEnv: null, modelEnv: 'OLLAMA_MODEL', def: 'llama3.1', base: 'http://localhost:11434/v1' },
+};
+const envOf = (name) => String(process.env[name] || '').trim();
+export function hostedProviderStatus() {
+  const aliases = { claude: 'anthropic', google: 'gemini', none: 'local', offline: 'local' };
+  let selected = envOf('ATLAS_PROVIDER').toLowerCase();
+  selected = aliases[selected] || selected;
+  if (!selected || (!HOSTED_PROVIDERS[selected] && selected !== 'local')) {
+    selected = Object.keys(HOSTED_PROVIDERS).find((id) => HOSTED_PROVIDERS[id].keyEnv && envOf(HOSTED_PROVIDERS[id].keyEnv)) || 'local';
+  }
+  const def = HOSTED_PROVIDERS[selected];
+  return {
+    selected,
+    selectedLabel: def ? def.label : 'Local mode (no AI provider)',
+    configured: selected === 'local' ? true : selected === 'ollama' ? true : Boolean(envOf(def.keyEnv)),
+    model: def ? envOf('ATLAS_MODEL') || envOf(def.modelEnv) || def.def : 'local-mode',
+    localFallback: true,
+    note: 'Keys are read from server environment variables only. Atlas never returns or logs key values. Ollama needs Atlas running on the same computer as Ollama, so it does not work from a hosted copy.',
+    providers: Object.entries(HOSTED_PROVIDERS).map(([id, d]) => ({
+      id, label: d.label, selected: id === selected,
+      configured: id === 'ollama' ? selected === 'ollama' : Boolean(envOf(d.keyEnv)),
+      keyEnv: d.keyEnv, modelEnv: d.modelEnv,
+      model: envOf('ATLAS_MODEL') || envOf(d.modelEnv) || d.def,
+    })),
+  };
+}
+export async function hostedProviderChat(message, title, override = null) {
+  const aliases = { claude: 'anthropic', google: 'gemini' };
+  const requested = override?.provider ? (aliases[String(override.provider).toLowerCase()] || String(override.provider).toLowerCase()) : null;
+  const status = hostedProviderStatus();
+  const id = requested && HOSTED_PROVIDERS[requested] ? requested : status.selected;
+  if (id === 'local') return null;
+  const def = HOSTED_PROVIDERS[id];
+  const key = String(override?.apiKey || '').trim().slice(0, 500) || (def.keyEnv ? envOf(def.keyEnv) : '');
+  const model = String(override?.model || '').trim().slice(0, 200) || envOf('ATLAS_MODEL') || envOf(def.modelEnv) || def.def;
+  if (def.keyEnv && !key) throw new Error(`${def.label} is selected but no key was provided. Paste your key in Atlas Settings, or set ${def.keyEnv} in the server environment. Falling back to local mode.`);
+  if (id === 'ollama') throw new Error('Ollama runs on your own computer, so a hosted Atlas copy cannot reach it. Run Atlas locally with Ollama, or choose a cloud provider here. Falling back to local mode.');
+  const system = `You are Atlas, a desktop AI assistant. Address the user as '${title}'. Be clear, brief, and honest about limits. This hosted copy cannot control the user's computer. Local Atlas can, with approval gates.`;
+  if (id === 'gemini') {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+      body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: [{ text: message }] }], generationConfig: { maxOutputTokens: 1024 } }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(`Provider request failed (${res.status}). Falling back to local mode.`);
+    const reply = (data.candidates?.[0]?.content?.parts || []).map((part) => part.text || '').join('\n').trim();
+    if (!reply) throw new Error('Provider returned an empty reply. Falling back to local mode.');
+    return { reply, provider: id, model };
+  }
+  if (id === 'anthropic') {
+    const res = await fetch(`${def.base}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({ model, max_tokens: 1024, system, messages: [{ role: 'user', content: message }] }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(`Provider request failed (${res.status}). Falling back to local mode.`);
+    const reply = (data.content || []).filter((part) => part.type === 'text').map((part) => part.text).join('\n').trim();
+    if (!reply) throw new Error('Provider returned an empty reply. Falling back to local mode.');
+    return { reply, provider: id, model };
+  }
+  const res = await fetch(`${def.base}/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+    body: JSON.stringify({ model, max_tokens: 1024, messages: [{ role: 'system', content: system }, { role: 'user', content: message }] }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`Provider request failed (${res.status}). Falling back to local mode.`);
+  const reply = String(data.choices?.[0]?.message?.content || '').trim();
+  if (!reply) throw new Error('Provider returned an empty reply. Falling back to local mode.');
+  return { reply, provider: id, model };
+}
+
+
+// Atlas Cloud: key lives in server environment only. Fails closed without
+// ATLAS_CLOUD_TOKEN, so an open endpoint cannot spend the publisher bill.
+export function cloudAuthorized(req) {
+  const expected = envOf('ATLAS_CLOUD_TOKEN');
+  if (!expected) return false;
+  const bearer = String(req.headers?.authorization || '').replace(/^Bearer\s+/i, '').trim();
+  const header = String(req.headers?.['x-atlas-cloud-token'] || '').trim();
+  return bearer === expected || header === expected;
+}
+export async function cloudProxy(pathname, settings, body) {
+  const raw = String(settings?.cloudUrl || envOf('ATLAS_CLOUD_URL') || '').trim().replace(/\/$/, '');
+  if (!raw) throw new Error('Atlas Cloud address is not set. Add it in Settings, or use local mode.');
+  let url;
+  try { url = new URL(raw); } catch { throw new Error('Atlas Cloud address is not a valid URL.'); }
+  const local = ['localhost', '127.0.0.1', '::1'].includes(url.hostname);
+  if (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) {
+    throw new Error('Atlas Cloud address must use https, so sign in details stay private.');
+  }
+  const token = String(settings?.authToken || settings?.accessCode || '').trim();
+  const res = await fetch(`${raw}${pathname}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify(body),
+  });
+  const contentType = String(res.headers.get('content-type') || '');
+  if (contentType.includes('audio')) {
+    if (!res.ok) throw new Error(`Atlas Cloud voice failed (${res.status}). Browser voice will be used.`);
+    return { audio: Buffer.from(await res.arrayBuffer()), contentType };
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(String(data.message || data.error || `Atlas Cloud request failed (${res.status}).`));
+  return data;
+}
