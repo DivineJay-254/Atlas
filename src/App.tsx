@@ -2610,6 +2610,42 @@ export default function App() {
 
               <button
                 type="button"
+                onClick={() => handleSendDirective('Computer control status')}
+                className="px-3.5 py-1.5 rounded-xl glass-pill-control text-xs text-slate-200 hover:text-cyan-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Monitor className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Computer Control</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleSendDirective('Preview organize Downloads')}
+                className="px-3.5 py-1.5 rounded-xl glass-pill-control text-xs text-slate-200 hover:text-cyan-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <FolderKanban className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Organize Preview</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleSendDirective('Data tools')}
+                className="px-3.5 py-1.5 rounded-xl glass-pill-control text-xs text-slate-200 hover:text-cyan-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <HardDrive className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Data Tools</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleSendDirective('Emergency stop Atlas')}
+                className="px-3.5 py-1.5 rounded-xl glass-pill-control text-xs text-red-200 hover:text-red-100 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Power className="w-3.5 h-3.5 text-red-400" />
+                <span>Emergency Stop</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => {
                   setActiveTab('feed');
                   setIsDrawerOpen(true);
