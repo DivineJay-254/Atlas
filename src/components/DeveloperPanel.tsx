@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Code2, FolderSearch, ShieldCheck, TerminalSquare } from 'lucide-react';
+import { Code2, FolderSearch, GitBranch, ShieldCheck, TerminalSquare } from 'lucide-react';
 import {
   DEVELOPER_PROMPTS,
   loadDeveloperMode,
@@ -9,6 +9,12 @@ import {
   scanProject,
   type ProjectScan,
 } from '../services/developerMode';
+import {
+  buildGithubWorkflowPlan,
+  conflictHelpPlan,
+  githubWorkflowPrompt,
+  type BranchKind,
+} from '../services/githubWorkflow';
 
 interface DeveloperPanelProps {
   onSendDirective: (prompt: string) => void;
@@ -31,9 +37,20 @@ export function DeveloperPanel({ onSendDirective, onRunApprovedCommand }: Develo
   const [running, setRunning] = useState(false);
   const [scan, setScan] = useState<ProjectScan | null>(null);
   const [scanNote, setScanNote] = useState('');
+  const [gitStatus, setGitStatus] = useState('## main...origin/main\n M src/App.tsx');
+  const [branchKind, setBranchKind] = useState<BranchKind>('fix');
+  const [branchPurpose, setBranchPurpose] = useState('');
+  const [commitMessage, setCommitMessage] = useState('');
+  const [testCommand, setTestCommand] = useState('npm test');
+  const [diffReviewed, setDiffReviewed] = useState(false);
+  const [testsPassed, setTestsPassed] = useState(false);
+  const [showConflicts, setShowConflicts] = useState(false);
   const folderRef = useRef<HTMLInputElement | null>(null);
 
   const preview = useMemo(() => previewTerminalCommand(command), [command]);
+  const gitPlan = useMemo(() => buildGithubWorkflowPlan({
+    statusText: gitStatus, branchKind, branchPurpose, commitMessage, testCommand, diffReviewed, testsPassed,
+  }), [gitStatus, branchKind, branchPurpose, commitMessage, testCommand, diffReviewed, testsPassed]);
   const approved = approvedExact === preview.command && preview.command.length > 0;
 
   const toggle = () => {
@@ -193,6 +210,99 @@ export function DeveloperPanel({ onSendDirective, onRunApprovedCommand }: Develo
                 </button>
               </div>
             )}
+          </div>
+
+
+          <div className="border-t border-slate-800 pt-3 space-y-2">
+            <span className="text-[11px] text-slate-200 flex items-center space-x-1.5">
+              <GitBranch className="w-3.5 h-3.5 text-cyan-400" />
+              <span>GitHub workflow, exact software engineer flow</span>
+            </span>
+            <p className="text-[10px] text-slate-500">
+              Status and diff review, branch, small commits with proper messages, tests before push,
+              exact push approval, pull request. No secrets, no bulk commits, no force push.
+            </p>
+            <label className="block text-[11px] text-slate-300">
+              Paste git status --branch --porcelain output
+              <textarea value={gitStatus} onChange={(e) => setGitStatus(e.target.value)} rows={4} spellCheck={false}
+                className="mt-1 w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-[11px] text-slate-100 focus:outline-none focus:border-cyan-400" />
+            </label>
+            <div className="grid grid-cols-2 gap-1.5">
+              <label className="text-[11px] text-slate-300">Branch type
+                <select value={branchKind} onChange={(e) => setBranchKind(e.target.value as BranchKind)}
+                  className="mt-1 w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-[11px] text-slate-100">
+                  {(['feat','fix','docs','test','refactor','chore'] as BranchKind[]).map((k) => <option key={k} value={k}>{k}</option>)}
+                </select>
+              </label>
+              <label className="text-[11px] text-slate-300">Branch purpose
+                <input value={branchPurpose} onChange={(e) => setBranchPurpose(e.target.value)} placeholder="fix download links"
+                  className="mt-1 w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-[11px] text-slate-100 placeholder:text-slate-500" />
+              </label>
+            </div>
+            <label className="block text-[11px] text-slate-300">Commit message, one logical change
+              <input value={commitMessage} onChange={(e) => setCommitMessage(e.target.value)} placeholder="Fix Linux download links to match release assets"
+                className="mt-1 w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-[11px] text-slate-100 placeholder:text-slate-500" />
+            </label>
+            <label className="block text-[11px] text-slate-300">Test command before push
+              <input value={testCommand} onChange={(e) => setTestCommand(e.target.value)} spellCheck={false}
+                className="mt-1 w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-[11px] text-slate-100" />
+            </label>
+            <label className="flex items-start gap-2 text-[11px] text-slate-300 cursor-pointer">
+              <input type="checkbox" checked={diffReviewed} onChange={(e) => setDiffReviewed(e.target.checked)} className="mt-0.5 accent-cyan-400" />
+              <span>I reviewed git diff and the staged diff. No secrets, no unrelated files.</span>
+            </label>
+            <label className="flex items-start gap-2 text-[11px] text-slate-300 cursor-pointer">
+              <input type="checkbox" checked={testsPassed} onChange={(e) => setTestsPassed(e.target.checked)} className="mt-0.5 accent-cyan-400" />
+              <span>Tests passed. Push stays blocked in this plan until this is true.</span>
+            </label>
+            <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5 space-y-1.5">
+              <p className="text-[11px] text-slate-300">{gitPlan.review.summary}</p>
+              <p className="text-[11px] text-cyan-200">Branch: {gitPlan.branchName}</p>
+              {gitPlan.review.splitSuggestion.length > 1 && (
+                <p className="text-[10px] text-slate-400">Split check: {gitPlan.review.splitSuggestion.join(', ')}</p>
+              )}
+              {gitPlan.blockers.map((b) => <p key={b} className="text-[11px] text-red-300">Blocked: {b}</p>)}
+              {gitPlan.warnings.map((w) => <p key={w} className="text-[11px] text-amber-300">{w}</p>)}
+              <p className={`text-[11px] font-semibold ${gitPlan.readyToPush ? 'text-emerald-300' : 'text-slate-400'}`}>
+                {gitPlan.readyToPush ? 'Ready to push with exact approval.' : gitPlan.readyToCommit ? 'Ready to commit. Tests still gate the push.' : 'Not ready yet. Clear the blockers first.'}
+              </p>
+              <div className="space-y-1.5 pt-1">
+                {gitPlan.steps.map((step) => (
+                  <div key={step.title} className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-[11px] text-slate-200">{step.title}</p>
+                      <code className="block text-[10px] text-cyan-100 break-all">{step.command}</code>
+                      <p className="text-[10px] text-slate-500">{step.gate}</p>
+                    </div>
+                    <button type="button" onClick={() => { setCommand(step.command); setApprovedExact(''); }}
+                      className="px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-cyan-200 text-[10px] cursor-pointer shrink-0">
+                      Preview
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <details>
+                <summary className="text-[11px] text-cyan-200 cursor-pointer">Pull request body</summary>
+                <pre className="whitespace-pre-wrap break-words mt-1 text-[10px] text-slate-300">{gitPlan.pullRequestBody}</pre>
+              </details>
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                <button type="button" onClick={() => onSendDirective(githubWorkflowPrompt(gitPlan))}
+                  className="px-2.5 py-1.5 rounded-lg bg-cyan-500/20 border border-cyan-400/40 text-cyan-100 cursor-pointer text-[11px]">
+                  Walk me through it
+                </button>
+                <button type="button" onClick={() => setShowConflicts(!showConflicts)}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 cursor-pointer text-[11px]">
+                  Conflict help
+                </button>
+              </div>
+              {showConflicts && conflictHelpPlan(gitPlan.branchName).map((step) => (
+                <div key={step.title}>
+                  <p className="text-[11px] text-slate-200">{step.title}</p>
+                  <code className="block text-[10px] text-cyan-100 break-all">{step.command}</code>
+                  <p className="text-[10px] text-slate-500">{step.gate}</p>
+                </div>
+              ))}
+            </div>
           </div>
 
           <div className="border-t border-slate-800 pt-3 space-y-2">

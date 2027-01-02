@@ -49,6 +49,7 @@ Developer mode is opt in and off by default, so the first run stays simple: inst
 
 - Prompt shortcuts for code review, debugging, tests, Git and GitHub, docs, and explaining code like a lecturer.
 - A project scan that reads file names only, plus package.json script and dependency names when present. Code files are not read or uploaded by the scan.
+- An exact software engineer GitHub workflow: status and diff review, branch naming, small commits with proper messages, secret and bulk commit blocking, tests before push, exact push approval, pull request title and body, and conflict help without force pushing.
 - Terminal command preview with a plain risk label. The exact command must be approved before it runs, editing clears approval, dangerous patterns are blocked from the panel, and local permissions plus Safe Mode still apply.
 - The same approval gates, audit log, undo where available, and emergency stop as the rest of Atlas.
 
