@@ -377,7 +377,7 @@ export function useVoiceEngine({
           }
         }
 
-        // Immediate "shut up" / "stop listening" / "mic off" check — works even mid-speech
+        // Immediate "shut up" / "stop listening" / "mic off" check. Works even mid-speech
         const combinedPreview = `${final} ${interim}`.trim();
         if (combinedPreview && SHUT_UP_RE.test(combinedPreview)) {
           speechStartAtRef.current = null;
