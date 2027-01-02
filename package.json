@@ -23,7 +23,7 @@
     "test:cloudflare": "node scripts/test-cloudflare-adapter.mjs",
     "check:secrets": "node scripts/check-secrets.mjs",
     "test:hardening": "node scripts/test-hardening.mjs",
-    "test": "npm run check:secrets && npm run test:cloudflare && npm run test:hardening && npm run test:kokoro && npm run test:downloads && npm run test:desktop && npm run test:ducking && npm run test:cloudflare-ai && npm run test:streaming && npm run test:kv && npm run test:microsoft && npm run test:signing && npm run test:google-verification && npm run test:dev-mode && npm run test:dev-github && npm run test:perfect",
+    "test": "npm run check:secrets && npm run test:cloudflare && npm run test:hardening && npm run test:kokoro && npm run test:downloads && npm run test:desktop && npm run test:ducking && npm run test:cloudflare-ai && npm run test:streaming && npm run test:kv && npm run test:microsoft && npm run test:signing && npm run test:google-verification && npm run test:dev-mode && npm run test:dev-github && npm run test:careers && npm run test:perfect",
     "test:kokoro": "tsx scripts/test-kokoro-voice.ts",
     "test:downloads": "tsx scripts/test-downloads.ts",
     "test:desktop": "tsx scripts/test-desktop.ts",
@@ -38,7 +38,8 @@
     "test:signing": "node scripts/test-signing.mjs",
     "test:google-verification": "node scripts/test-google-verification.mjs",
     "test:dev-mode": "tsx scripts/test-developer-mode.ts",
-    "test:dev-github": "tsx scripts/test-github-workflow.ts"
+    "test:dev-github": "tsx scripts/test-github-workflow.ts",
+    "test:careers": "tsx scripts/test-career-modes.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",
