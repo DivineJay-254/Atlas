@@ -1,4 +1,4 @@
-const { app, BrowserWindow, globalShortcut, screen } = require('electron');
+const { app, BrowserWindow, globalShortcut, screen, session } = require('electron');
 const path = require('path');
 const http = require('http');
 const { spawn } = require('child_process');
@@ -26,11 +26,11 @@ function checkServerReady() {
 async function ensureBackendRunning() {
   if (await checkServerReady()) return;
 
-  const isWin = process.platform === 'win32';
-  const npxBin = isWin ? 'npx.cmd' : 'npx';
-  serverProcess = spawn(npxBin, ['tsx', 'server.ts'], {
-    cwd: path.resolve(__dirname, '..'),
-    env: { ...process.env, PORT: String(HUD_PORT) },
+  const appRoot = path.resolve(__dirname, '..');
+  const tsxCli = path.join(appRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+  serverProcess = spawn(process.execPath, [tsxCli, 'server.ts'], {
+    cwd: appRoot,
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_ENV: app.isPackaged ? 'production' : process.env.NODE_ENV, PORT: String(HUD_PORT) },
     stdio: 'ignore',
     windowsHide: true,
   });
@@ -81,6 +81,9 @@ async function createFloatingHud() {
 }
 
 app.whenReady().then(async () => {
+  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+    callback(permission === 'media' || permission === 'notifications');
+  });
   await createFloatingHud();
 
   globalShortcut.register('Alt+Shift+A', () => {
