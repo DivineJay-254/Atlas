@@ -5,7 +5,7 @@ assert.equal(ATLAS_DOWNLOADS.length, 5);
 for (const download of ATLAS_DOWNLOADS) {
   assert.equal(
     download.url,
-    `https://github.com/DivineJay-254/Atlas/releases/latest/download/${download.assetName}`,
+    `/api/downloads/${download.assetName}`,
   );
   assert.ok(!download.assetName.includes(' '));
 }
