@@ -24,7 +24,7 @@ import { applySecurityHeaders, cleanString, isPlainObject, isValidEmail, rateLim
 import { betaStoreInfo, saveBetaFeedback, saveBetaInterest } from './_beta.js';
 import { calendarList, disconnectGoogle, gmailDraft, gmailList, gmailRead, googleCallback, googleStatusFor, startGoogleConnection } from './_google.js';
 
-export const ATLAS_BUILD_VERSION = '2027.01.02.9';
+export const ATLAS_BUILD_VERSION = '2027.01.02.10';
 export const ATLAS_VOICE_VERSION = 3;
 
 
