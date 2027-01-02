@@ -307,14 +307,14 @@ export async function cloudProxy(pathname, settings, body) {
 export function connectionStatus() {
   const defs = [
     { id: 'google', label: 'Google Gmail and Calendar', services: ['Gmail read and draft', 'Google Calendar read'], clientIdEnv: 'GOOGLE_OAUTH_CLIENT_ID', redirectEnv: 'GOOGLE_OAUTH_REDIRECT_URI', secretEnv: 'GOOGLE_OAUTH_CLIENT_SECRET', scopes: ['openid', 'email', 'profile', 'https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/gmail.compose', 'https://www.googleapis.com/auth/calendar.readonly'] },
-    { id: 'microsoft', label: 'Microsoft Outlook and Calendar', services: ['Outlook mail read and draft', 'Microsoft calendar read'], clientIdEnv: 'MICROSOFT_OAUTH_CLIENT_ID', redirectEnv: 'MICROSOFT_OAUTH_REDIRECT_URI', secretEnv: 'MICROSOFT_OAUTH_CLIENT_SECRET', scopes: ['openid', 'email', 'profile', 'offline_access', 'Mail.Read', 'Mail.ReadWrite', 'Calendars.Read'] },
+    { id: 'microsoft', label: 'Microsoft Outlook and Calendar', services: ['Outlook mail read and draft', 'Microsoft calendar read'], clientIdEnv: 'MICROSOFT_OAUTH_CLIENT_ID', redirectEnv: 'MICROSOFT_OAUTH_REDIRECT_URI', secretEnv: 'MICROSOFT_OAUTH_CLIENT_SECRET', scopes: ['openid', 'email', 'profile', 'offline_access', 'User.Read', 'Mail.Read', 'Mail.ReadWrite', 'Calendars.Read'] },
   ];
   return {
     status: 'success',
     note: 'Google Gmail and Calendar connect with your approval. Atlas reads and drafts only, with no send endpoint.',
     providers: defs.map((d) => {
       const configured = Boolean(envOf(d.clientIdEnv) && envOf(d.secretEnv));
-      const microsoft = d.id === 'microsoft'; return { ...d, configured: microsoft ? false : configured, connected: false, state: microsoft ? 'coming_soon' : configured ? 'ready_to_connect' : 'setup_needed', serverSecretConfigured: Boolean(envOf(d.secretEnv)), setupNote: microsoft ? 'Microsoft Outlook and Calendar are not live yet. Google is the supported connection. Owner setup later: register a Microsoft Entra app, add redirect https://atlas-divinejay.pages.dev/api/connections/microsoft/callback, set MICROSOFT_OAUTH_CLIENT_ID, MICROSOFT_OAUTH_CLIENT_SECRET, and MICROSOFT_OAUTH_REDIRECT_URI on the server, then build the callback, token storage, Outlook read and draft, and Calendar read routes.' : undefined };
+      const microsoft = d.id === 'microsoft'; return { ...d, configured, connected: false, state: configured ? 'ready_to_connect' : microsoft ? 'coming_soon' : 'setup_needed', serverSecretConfigured: Boolean(envOf(d.secretEnv)), setupNote: microsoft && !configured ? 'Microsoft Outlook and Calendar are coming soon. Owner setup: register a Microsoft Entra app, add redirect https://atlas-divinejay.pages.dev/api/connections/microsoft/callback, set MICROSOFT_OAUTH_CLIENT_ID, MICROSOFT_OAUTH_CLIENT_SECRET, and MICROSOFT_OAUTH_REDIRECT_URI on the server.' : undefined };
     }),
   };
 }
