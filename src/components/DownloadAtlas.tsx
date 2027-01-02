@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
-import { Apple, Download, Laptop, Monitor, ShieldAlert, Terminal } from 'lucide-react';
+import { Apple, Download, Laptop, Monitor, ShieldAlert, Smartphone, Terminal } from 'lucide-react';
+import { usePWAInstall } from '../hooks/usePWAInstall';
 import {
   ATLAS_DOWNLOADS,
   ATLAS_LATEST_RELEASE_URL,
@@ -20,6 +21,7 @@ export const DownloadAtlas: React.FC<{ compact?: boolean }> = ({ compact = false
     [],
   );
   const recommended = recommendedDownload(platform);
+  const phoneInstall = usePWAInstall();
 
   return (
     <section
@@ -46,6 +48,37 @@ export const DownloadAtlas: React.FC<{ compact?: boolean }> = ({ compact = false
               from the browser menu. The Windows, Mac, and Linux files below are for those computers.
             </p>
           )}
+        </div>
+      </div>
+
+      <div className="mt-5 rounded-2xl border border-cyan-400/30 bg-cyan-500/10 p-4">
+        <div className="flex items-start gap-3">
+          <span className="p-2 rounded-xl bg-cyan-500/15 text-cyan-300 shrink-0">
+            <Smartphone className="w-5 h-5" aria-hidden="true" />
+          </span>
+          <div className="min-w-0">
+            <h3 className="text-sm font-semibold text-white">Atlas on your phone</h3>
+            <p className="mt-1 text-sm leading-relaxed text-slate-300">
+              {phoneInstall.isInstalled
+                ? 'Atlas is installed on this device. Open it from your home screen to talk, plan, and approve work.'
+                : phoneInstall.isPhone
+                  ? phoneInstall.guidance.steps.join(' ')
+                  : 'Open this page on your phone. On Android, install Atlas from the prompt or browser menu. On iPhone, use Safari, tap Share, then Add to Home Screen.'}
+            </p>
+            <p className="mt-2 text-xs leading-relaxed text-amber-200">
+              Phone Atlas is a companion today. It cannot control your phone or other apps yet.
+              Native apps and permission based phone help are planned.
+            </p>
+            {phoneInstall.canInstall && !phoneInstall.isInstalled && (
+              <button
+                type="button"
+                onClick={() => void phoneInstall.promptInstall()}
+                className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-cyan-300/50 bg-cyan-400/15 px-3 py-2 text-xs font-semibold text-cyan-100 hover:bg-cyan-400/25 focus:outline-none focus:ring-2 focus:ring-cyan-300"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" /> Install Atlas on this phone
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
