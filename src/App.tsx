@@ -42,6 +42,7 @@ import {
   LogOut,
   Activity,
   ShieldCheck,
+  LayoutTemplate,
 } from 'lucide-react';
 import { DirectivesFeed } from './components/DirectivesFeed';
 import { TerminalDrawer } from './components/TerminalDrawer';
@@ -78,6 +79,20 @@ import {
 } from './services/conversation';
 import { ProviderSettingsPanel } from './components/ProviderSettingsPanel';
 import { BetaTesterPanel } from './components/BetaTesterPanel';
+import { AtlasExtrasPanel } from './components/AtlasExtrasPanel';
+import { OnboardingTour } from './components/OnboardingTour';
+import { loadLanguage, saveLanguage, t, type AtlasLanguage } from './services/i18n';
+import { applyPreferences, loadPreferences, savePreferences, type AtlasPreferences } from './services/preferences';
+import { installCrashReporting } from './services/crashReporting';
+import { clearQueue, loadQueue, queueMessage } from './services/offlineQueue';
+import {
+  authRequiredHere,
+  chooseGuestDemo,
+  clearGuestDemo,
+  isGuestDemoChosen,
+  recordLogin,
+  sendHeartbeat,
+} from './services/accounts';
 import {
   loadProviderSettings,
   providerRequestSettings,
@@ -101,7 +116,7 @@ import {
   WeatherData,
 } from './types';
 
-type DrawerTab = 'feed' | 'controls' | 'skills' | 'beta' | 'settings';
+type DrawerTab = 'feed' | 'controls' | 'skills' | 'beta' | 'more' | 'settings';
 
 const LOCAL_GUEST_SESSION: AuthSession = {
   user: {
@@ -121,6 +136,14 @@ export default function App() {
   const [authSession, setAuthSession] = useState<AuthSession>(LOCAL_GUEST_SESSION);
   const [authReady, setAuthReady] = useState(true);
   const [showOptionalSignIn, setShowOptionalSignIn] = useState(false);
+  const [language, setLanguage] = useState<AtlasLanguage>(() => loadLanguage());
+  const [preferences, setPreferences] = useState<AtlasPreferences>(() => loadPreferences());
+  const preferencesRef = useRef(preferences);
+  preferencesRef.current = preferences;
+  const [guestDemo, setGuestDemo] = useState<boolean>(() => isGuestDemoChosen());
+  const [showTour, setShowTour] = useState<boolean>(() => !loadPreferences().onboardingTourDone);
+  const [offlineQueueCount, setOfflineQueueCount] = useState<number>(() => loadQueue().length);
+  const recordedLoginForRef = useRef('');
   const [permissions, setPermissions] = useState<AtlasPermissions>(() => ({
     ...DEFAULT_PERMISSIONS,
   }));
@@ -210,6 +233,39 @@ export default function App() {
   useEffect(() => {
     try { window.localStorage.setItem('atlas.conversation.v1', JSON.stringify(messages.slice(-40))); } catch { /* private window */ }
   }, [messages]);
+
+  useEffect(() => { saveLanguage(language); }, [language]);
+  useEffect(() => { applyPreferences(preferences); }, [preferences]);
+  useEffect(() => {
+    installCrashReporting(() => preferencesRef.current.crashReportingConsent);
+  }, []);
+
+  // Count each signed in login once per session, then heartbeat so
+  // admin stats can show who is active. Consent is checked inside.
+  useEffect(() => {
+    if (authSession.user.provider !== 'google' || !authSession.accessToken) return;
+    if (recordedLoginForRef.current !== authSession.user.id) {
+      recordedLoginForRef.current = authSession.user.id;
+      void recordLogin(authSession);
+    }
+    const timer = window.setInterval(() => { void sendHeartbeat(authSession); }, 5 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [authSession]);
+
+  // Send queued offline messages when the connection returns.
+  useEffect(() => {
+    const flush = () => {
+      const queued = loadQueue();
+      if (!queued.length) return;
+      clearQueue();
+      setOfflineQueueCount(0);
+      queued.forEach((item, i) => {
+        window.setTimeout(() => { void handleVoiceDirectiveRef.current(item.text); }, i * 800);
+      });
+    };
+    window.addEventListener('online', flush);
+    return () => window.removeEventListener('online', flush);
+  }, []);
 
   const [systemSpecs, setSystemSpecs] = useState<SystemSpecs | null>(null);
   const [hostedMode, setHostedMode] = useState(false);
@@ -1339,6 +1395,27 @@ export default function App() {
     const context = buildConversationContext(messages, { lastIntent });
     const understood = understandMessage(text, context);
     setLastIntent(understood.intent);
+
+    const guestAllowed = ['greeting', 'thanks', 'time', 'date', 'help', 'demo', 'briefing', 'focus', 'status', 'context'];
+    if (guestDemo && authSession.user.provider !== 'google' && !guestAllowed.includes(understood.intent)) {
+      setInputDirective('');
+      setMessages((prev) => [...prev,
+        { id: `msg-${Date.now()}`, role: 'user', content: text, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), commanderTitle },
+        { id: `guest-${Date.now()}`, role: 'assistant', content: `${t(language, 'guestBanner')} ${t(language, 'guestNote')}`, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), commanderTitle, modelUsed: 'guest-demo' },
+      ]);
+      return;
+    }
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine && !['greeting', 'thanks', 'time', 'date'].includes(understood.intent)) {
+      const queued = queueMessage(text);
+      setOfflineQueueCount(queued.length);
+      setInputDirective('');
+      setMessages((prev) => [...prev,
+        { id: `msg-${Date.now()}`, role: 'user', content: text, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), commanderTitle },
+        { id: `offline-${Date.now()}`, role: 'assistant', content: t(language, 'offlineQueued'), timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), commanderTitle, modelUsed: 'offline-queue' },
+      ]);
+      return;
+    }
     setLastFailed(null);
     setInputDirective('');
     setWorkingStatus({ label: understood.statusLabel, detail: understood.statusDetail, startedAt: Date.now() });
@@ -1555,6 +1632,7 @@ export default function App() {
             { id: 'controls', label: 'Controls', icon: Sliders },
             { id: 'skills', label: 'Skills', icon: Wrench },
             { id: 'beta', label: 'Beta', icon: Sparkles },
+            { id: 'more', label: t(language, 'more'), icon: LayoutTemplate },
             { id: 'settings', label: 'Settings', icon: Settings },
           ] as const
         ).map((tab) => {
@@ -1902,6 +1980,20 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'more' && (
+          <AtlasExtrasPanel
+            language={language}
+            onLanguageChange={setLanguage}
+            preferences={preferences}
+            onPreferencesChange={(next) => { setPreferences(next); savePreferences(next); }}
+            onUsePrompt={(prompt) => { setInputDirective(prompt); setIsDrawerOpen(false); }}
+            onRestartTour={() => setShowTour(true)}
+            authSession={authSession}
+            guestDemo={guestDemo && authSession.user.provider !== 'google'}
+            offlineQueueCount={offlineQueueCount}
+          />
+        )}
+
         {activeTab === 'settings' && (
           <div className="space-y-3 text-xs font-mono">
             <ProviderSettingsPanel
@@ -2080,13 +2172,23 @@ export default function App() {
     );
   }
 
-  if (showOptionalSignIn) {
+  const signedIn = authSession.user.provider === 'google';
+  const mustSignIn = authRequiredHere() && !signedIn && !guestDemo;
+  if (mustSignIn || showOptionalSignIn) {
     return (
       <div className="relative">
-        <AuthScreen onAuthenticated={(session) => { setAuthSession(session); setShowOptionalSignIn(false); }} />
-        <button type="button" onClick={() => setShowOptionalSignIn(false)} className="fixed top-4 right-4 z-20 px-3 py-2 rounded-xl bg-slate-900 text-slate-200 text-xs cursor-pointer">
-          Continue without signing in
-        </button>
+        <AuthScreen
+          required={mustSignIn}
+          language={language}
+          onLanguageChange={setLanguage}
+          onAuthenticated={(session) => { setAuthSession(session); setGuestDemo(false); clearGuestDemo(); setShowOptionalSignIn(false); }}
+          onGuestDemo={() => { chooseGuestDemo(); setGuestDemo(true); setShowOptionalSignIn(false); }}
+        />
+        {!mustSignIn && (
+          <button type="button" onClick={() => setShowOptionalSignIn(false)} className="fixed top-4 right-4 z-20 px-3 py-2 rounded-xl bg-slate-900 text-slate-200 text-xs cursor-pointer">
+            Continue without signing in
+          </button>
+        )}
       </div>
     );
   }
@@ -2099,6 +2201,25 @@ export default function App() {
           : 'min-h-screen w-full obsidian-grid-canvas flex flex-col justify-between relative overflow-x-hidden'
       }
     >
+      <a href="#atlas-message-input" className="atlas-skip-link">Skip to message box</a>
+      <div aria-live="polite" className="sr-only">{workingStatus ? workingStatus.label : stateLabel}</div>
+      {guestDemo && authSession.user.provider !== 'google' && (
+        <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[80] px-3 py-1.5 rounded-full bg-amber-950/90 border border-amber-400/40 text-amber-200 text-[11px] font-mono flex items-center gap-2">
+          <span>{t(language, 'guestBanner')}</span>
+          <button type="button" onClick={() => setShowOptionalSignIn(true)} className="underline cursor-pointer">{t(language, 'signIn')}</button>
+        </div>
+      )}
+      {showTour && (
+        <OnboardingTour
+          language={language}
+          onDone={() => {
+            setShowTour(false);
+            const next = { ...preferencesRef.current, onboardingTourDone: true };
+            setPreferences(next);
+            savePreferences(next);
+          }}
+        />
+      )}
       <video ref={screenVideoRef} muted playsInline className={isScreenSharing ? 'fixed bottom-24 right-4 z-50 w-56 max-w-[60vw] rounded-2xl border border-cyan-400/50 shadow-2xl bg-black' : 'hidden'} />
       <input
         ref={fileInputRef}
@@ -2207,6 +2328,7 @@ export default function App() {
                 {voice.isMicActive ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
               </button>
               <input
+                id="atlas-message-input"
                 type="text"
                 value={inputDirective}
                 onChange={(e) => setInputDirective(e.target.value)}

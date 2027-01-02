@@ -131,3 +131,48 @@ body.electron-transparent {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Accessibility preferences, toggled in More, Accessibility. */
+.atlas-large-text { font-size: 118%; }
+.atlas-high-contrast body { background-color: #000; color: #fff; }
+.atlas-high-contrast .glass-surface,
+.atlas-high-contrast .glass-pill-control {
+  background: #000;
+  border-color: rgba(255, 255, 255, 0.65);
+  color: #fff;
+}
+.atlas-reduce-motion *,
+.atlas-reduce-motion *::before,
+.atlas-reduce-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+:focus-visible {
+  outline: 3px solid #22d3ee;
+  outline-offset: 2px;
+}
+.atlas-skip-link {
+  position: fixed;
+  top: -100px;
+  left: 16px;
+  z-index: 100;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: #083344;
+  color: #ecfeff;
+  font-size: 13px;
+}
+.atlas-skip-link:focus { top: 16px; }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
