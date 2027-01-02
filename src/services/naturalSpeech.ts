@@ -4,14 +4,19 @@
 // speak in short sentence chunks with real pauses, and clean stiff
 // template wording before anything is spoken.
 
+export const ATLAS_VOICE_VERSION = 2;
+export const ATLAS_BUILD_VERSION = '2027.01.02.2';
+const VOICE_PREF_KEY = 'atlas.preferredVoice.v2';
+
 const NATURAL_HINTS = [
-  'natural', 'neural', 'premium', 'enhanced', 'online',
+  'natural', 'neural', 'premium', 'enhanced', 'online', 'siri',
   'aria', 'jenny', 'libby', 'sonia', 'ryan', 'guy', 'christopher',
   'eric', 'brian', 'emma', 'ava', 'andrew', 'samantha', 'karen',
-  'moira', 'tessa', 'serena', 'daniel', 'google uk english female',
-  'google us english',
+  'moira', 'tessa', 'serena', 'daniel', 'fiona', 'veena', 'rishi',
+  'google uk english female', 'google uk english male',
+  'google us english', 'microsoft aria', 'microsoft jenny',
 ];
-const ROBOTIC_HINTS = ['espeak', 'festival', 'compact', 'eloquence', 'robot'];
+const ROBOTIC_HINTS = ['espeak', 'festival', 'compact', 'eloquence', 'robot', 'zarvox', 'trinoids', 'whisper', 'bad news', 'bells', 'boing', 'bubbles', 'cellos', 'deranged', 'good news', 'hysterical', 'organ', 'pipe organ', 'superstar', 'albert', 'fred', 'junior', 'kathy', 'ralph'];
 
 export function scoreVoice(voice: SpeechSynthesisVoice, lang = 'en'): number {
   const name = voice.name.toLowerCase();
@@ -26,12 +31,33 @@ export function scoreVoice(voice: SpeechSynthesisVoice, lang = 'en'): number {
   NATURAL_HINTS.forEach((hint, i) => {
     if (name.includes(hint)) score += 30 - Math.min(i, 20);
   });
-  if (name.includes('microsoft') && name.includes('natural')) score += 25;
-  if (name.includes('google')) score += 12;
-  if (!voice.localService) score += 6; // cloud voices are usually neural
+  if (name.includes('microsoft') && name.includes('natural')) score += 35;
+  if (name.includes('google')) score += 18;
+  if (name.includes('siri')) score += 22;
+  if (/\b(aria|jenny|libby|sonia|samantha|karen|moira|tessa|daniel)\b/.test(name)) score += 14;
+  if (!voice.localService) score += 10; // cloud voices are usually neural
   ROBOTIC_HINTS.forEach((hint) => { if (name.includes(hint)) score -= 60; });
   if (voice.default) score += 2;
   return score;
+}
+
+export function rankVoices(voices: SpeechSynthesisVoice[], lang = 'en'): SpeechSynthesisVoice[] {
+  return [...voices]
+    .map((voice) => ({ voice, score: scoreVoice(voice, lang) }))
+    .filter((entry) => entry.score > -100)
+    .sort((a, b) => b.score - a.score)
+    .map((entry) => entry.voice);
+}
+
+export function preferredVoiceName(): string {
+  try { return window.localStorage.getItem(VOICE_PREF_KEY) || ''; } catch { return ''; }
+}
+
+export function savePreferredVoice(name: string): void {
+  try {
+    if (name) window.localStorage.setItem(VOICE_PREF_KEY, name);
+    else window.localStorage.removeItem(VOICE_PREF_KEY);
+  } catch { /* private window */ }
 }
 
 export function pickNaturalVoice(
@@ -39,21 +65,33 @@ export function pickNaturalVoice(
   lang = 'en',
 ): SpeechSynthesisVoice | null {
   if (!voices.length) return null;
-  const ranked = [...voices]
-    .map((voice) => ({ voice, score: scoreVoice(voice, lang) }))
-    .filter((entry) => entry.score > -100)
-    .sort((a, b) => b.score - a.score);
-  return ranked[0]?.voice || voices[0];
+  const preferred = preferredVoiceName();
+  if (preferred) {
+    const chosen = voices.find((voice) => voice.name === preferred);
+    if (chosen && scoreVoice(chosen, lang) > -100) return chosen;
+  }
+  return rankVoices(voices, lang)[0] || voices[0];
+}
+
+export function describeVoice(voice: SpeechSynthesisVoice | null): string {
+  if (!voice) return 'No browser voice found yet. Tap Test voice after voices load.';
+  const kind = /natural|neural|premium|enhanced|siri/i.test(voice.name)
+    ? 'natural voice'
+    : voice.localService ? 'device voice' : 'online voice';
+  return `${voice.name}, ${kind}.`;
 }
 
 // Voices often load late. Wait briefly for the good ones instead of
 // grabbing the first robotic default.
-export function loadVoices(timeoutMs = 1200): Promise<SpeechSynthesisVoice[]> {
+export function loadVoices(timeoutMs = 2600): Promise<SpeechSynthesisVoice[]> {
   return new Promise((resolve) => {
     if (!('speechSynthesis' in window)) return resolve([]);
     const synth = window.speechSynthesis;
     const ready = synth.getVoices();
-    if (ready.length > 1) return resolve(ready);
+    // Do not settle for a lone robotic default. Give natural and
+    // online voices a moment to arrive, which is the usual reason
+    // Atlas sounded flat on first load.
+    if (ready.length > 3 && rankVoices(ready)[0] && scoreVoice(rankVoices(ready)[0]) >= 55) return resolve(ready);
     let done = false;
     const finish = () => {
       if (done) return;

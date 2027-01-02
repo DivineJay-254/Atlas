@@ -1,4 +1,4 @@
-// Email and calendar connection scaffolding.
+// Email and calendar connections. Google OAuth runs in api/_google.js.
 //
 // Atlas is for anybody who uses the internet, not only data workers.
 // This module prepares safe OAuth connections for Google and Microsoft
@@ -45,7 +45,7 @@ export const CONNECTION_PROVIDERS: ConnectionDef[] = [
       'https://www.googleapis.com/auth/gmail.compose',
       'https://www.googleapis.com/auth/calendar.readonly',
     ],
-    setupNote: 'Create a Google Cloud OAuth web client, add the Atlas callback address, then set the client id and redirect address in the server environment. The secret stays on the server.',
+    setupNote: 'Create a Google Cloud OAuth web client. Add this exact redirect URI: https://atlas-blue-nine-21.vercel.app/api/connections/google/callback. Then set GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, and GOOGLE_OAUTH_REDIRECT_URI in the server environment. The secret stays on the server.',
   },
   {
     id: 'microsoft',
@@ -72,7 +72,7 @@ export function connectionDef(id: string): ConnectionDef | null {
 export function connectionStatus() {
   return {
     status: 'success',
-    note: 'Connections are optional. Atlas works without them. Sending mail and changing calendar events always need your approval.',
+    note: 'Google Gmail and Calendar connect with your approval. Atlas reads and drafts only, with no send endpoint.',
     providers: CONNECTION_PROVIDERS.map((def) => {
       const clientIdConfigured = Boolean(env(def.clientIdEnv));
       const redirectConfigured = Boolean(env(def.redirectEnv));
@@ -82,12 +82,12 @@ export function connectionStatus() {
         label: def.label,
         services: def.services,
         scopes: def.scopes,
-        configured: clientIdConfigured && redirectConfigured,
+        configured: clientIdConfigured && secretConfigured,
         clientIdConfigured,
         redirectConfigured,
         serverSecretConfigured: secretConfigured,
         connected: false,
-        state: clientIdConfigured && redirectConfigured ? 'ready_to_connect' : 'setup_needed',
+        state: clientIdConfigured && secretConfigured ? 'ready_to_connect' : 'setup_needed',
         setupNote: def.setupNote,
         envNames: {
           clientId: def.clientIdEnv,
