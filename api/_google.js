@@ -23,6 +23,7 @@
 
 import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { accountHashId, verifyProviderToken } from './_accounts.js';
+import { kvCommand, kvStoreInfo } from './_kv.js';
 
 const envOf = (name) => String(process.env[name] || '').trim();
 
@@ -55,32 +56,8 @@ export function googleConfig() {
   };
 }
 
-export function connectionStoreInfo() {
-  const durable = Boolean(envOf('ATLAS_KV_REST_URL') && envOf('ATLAS_KV_REST_TOKEN'));
-  const keyConfigured = Boolean(envOf('ATLAS_CONNECTION_ENCRYPTION_KEY'));
-  return {
-    store: durable ? 'kv' : 'memory',
-    durable,
-    encryptionKeyConfigured: keyConfigured,
-    note: durable
-      ? 'Google tokens are stored encrypted in the configured KV store.'
-      : 'Google tokens are stored encrypted in memory on this instance only. Set ATLAS_KV_REST_URL and ATLAS_KV_REST_TOKEN so the connection survives restarts.',
-  };
-}
+export function connectionStoreInfo() { const info = kvStoreInfo(); return { store: info.durable ? info.store : 'memory', durable: info.durable, encryptionKeyConfigured: Boolean(envOf('ATLAS_CONNECTION_ENCRYPTION_KEY')), note: info.durable ? `Google tokens are stored encrypted. ${info.note}` : 'Google tokens are stored encrypted in memory on this instance only. Add a Cloudflare KV binding named ATLAS_KV so the connection survives restarts.' }; }
 
-async function kv(command) {
-  const url = envOf('ATLAS_KV_REST_URL').replace(/\/$/, '');
-  const token = envOf('ATLAS_KV_REST_TOKEN');
-  if (!url || !token) return undefined;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify(command),
-  });
-  if (!res.ok) throw new Error(`Connection store request failed (${res.status}).`);
-  const data = await res.json().catch(() => ({}));
-  return data.result;
-}
 
 function encryptionKey() {
   const material = envOf('ATLAS_CONNECTION_ENCRYPTION_KEY')
@@ -112,12 +89,12 @@ const connKey = (userKey) => `atlas:google:conn:${userKey}`;
 async function putRecord(key, value, ttlSeconds = 0, memory = null) {
   const raw = JSON.stringify(value);
   const command = ttlSeconds > 0 ? ['SET', key, raw, 'EX', String(ttlSeconds)] : ['SET', key, raw];
-  const result = await kv(command).catch(() => undefined);
+  const result = await kvCommand(command).catch(() => undefined);
   if (result === undefined && memory) memory.set(key, { value, expiresAt: ttlSeconds ? Date.now() + ttlSeconds * 1000 : 0 });
 }
 
 async function getRecord(key, memory = null) {
-  const raw = await kv(['GET', key]).catch(() => undefined);
+  const raw = await kvCommand(['GET', key]).catch(() => undefined);
   if (typeof raw === 'string' && raw) {
     try { return JSON.parse(raw); } catch { return null; }
   }
@@ -128,7 +105,7 @@ async function getRecord(key, memory = null) {
 }
 
 async function deleteRecord(key, memory = null) {
-  await kv(['DEL', key]).catch(() => {});
+  await kvCommand(['DEL', key]).catch(() => {});
   memory?.delete(key);
 }
 
