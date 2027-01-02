@@ -66,6 +66,17 @@ import {
   connectionStatus,
   startConnection,
 } from './src/services/connections.ts';
+// @ts-ignore Shared hosted and local Google OAuth implementation.
+import {
+  calendarList,
+  disconnectGoogle,
+  gmailDraft,
+  gmailList,
+  gmailRead,
+  googleCallback,
+  googleStatusFor,
+  startGoogleConnection,
+} from './api/_google.js';
 import {
   addBetaInterest,
   addFeedback,
@@ -3707,11 +3718,47 @@ app.get('/api/cloud/health', (_req: Request, res: Response) => {
   });
 });
 
-// Email and calendar connections. OAuth scaffolding with no secrets in
-// the app. Read and draft scopes only. Sending always needs approval.
-app.get('/api/connections', (_req: Request, res: Response) => {
+// Email and calendar connections. Google OAuth is real and server
+// side only, with encrypted tokens. Read and draft scopes only.
+// There is no send endpoint. Microsoft remains a setup scaffold.
+app.get('/api/version', (_req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
-  return res.json(connectionStatus());
+  return res.json({ status: 'ok', version: '2027.01.02.2', voiceVersion: 2, timestamp: new Date().toISOString() });
+});
+app.get('/api/connections', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const status: any = connectionStatus();
+  const google = await googleStatusFor(req);
+  return res.json({ ...status, providers: status.providers.map((p: any) => (p.id === 'google' ? google : p)) });
+});
+app.post('/api/connections/google/start', async (req: Request, res: Response) => {
+  const out: any = await startGoogleConnection(req);
+  return res.status(out.status).json(out.body);
+});
+app.get('/api/connections/google/callback', async (req: Request, res: Response) => {
+  const out: any = await googleCallback(req.query as Record<string, unknown>);
+  const target = out.ok ? '/?connection=google_connected' : `/?connection=google_error&message=${encodeURIComponent(out.message || 'Google connection failed.')}`;
+  return res.redirect(302, target);
+});
+app.post('/api/connections/google/disconnect', async (req: Request, res: Response) => {
+  const out: any = await disconnectGoogle(req);
+  return res.status(out.status).json(out.body);
+});
+app.get('/api/connections/google/gmail', async (req: Request, res: Response) => {
+  const out: any = await gmailList(req);
+  return res.status(out.status).json(out.body);
+});
+app.get('/api/connections/google/gmail/message', async (req: Request, res: Response) => {
+  const out: any = await gmailRead(req);
+  return res.status(out.status).json(out.body);
+});
+app.post('/api/connections/google/gmail/draft', async (req: Request, res: Response) => {
+  const out: any = await gmailDraft(req);
+  return res.status(out.status).json(out.body);
+});
+app.get('/api/connections/google/calendar', async (req: Request, res: Response) => {
+  const out: any = await calendarList(req);
+  return res.status(out.status).json(out.body);
 });
 app.post('/api/connections/:provider/start', (req: Request, res: Response) => {
   try { return res.json(startConnection(String(req.params.provider || ''))); }
