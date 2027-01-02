@@ -29,7 +29,8 @@
     "test:desktop": "tsx scripts/test-desktop.ts",
     "test:ducking": "tsx scripts/test-voice-ducking.ts",
     "test:cloudflare-ai": "node scripts/test-cloudflare-ai.mjs",
-    "test:perfect": "tsx scripts/test-atlas-perfect.ts"
+    "test:perfect": "tsx scripts/test-atlas-perfect.ts",
+    "test:live": "node scripts/live-smoke.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",
