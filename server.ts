@@ -903,12 +903,12 @@ async function computePredictiveIntent(deepSynthesis = false): Promise<{
 
   const selected = candidates.find((c) => !dismissedPredictions.has(c.id)) || null;
   let briefing = selected
-    ? `${timeContext} briefing for ${title}: ${selected.headline}. ${selected.rationale}`
-    : `${timeContext}: All workstation subsystems are nominal, ${title}.`;
+    ? `${timeContext} briefing for you: ${selected.headline}. ${selected.rationale}`
+    : `${timeContext}: All workstation subsystems are nominal.`;
 
   if (deepSynthesis && selectedProviderId() !== 'local' && selected) {
     try {
-      const text = await serverAiText(`Generate a 2-sentence proactive tactical briefing for ${title}. Time context: ${timeContext}. CPU: ${specs?.cpu?.usage_percent ?? 'N/A'}%, RAM: ${specs?.memory?.usage_percent ?? 'N/A'}%. Open windows: ${openWindows.join(', ') || 'Browser HUD'}. Recent context notes: ${recentCtx.join(' | ') || 'None'}. Suggested next action: ${selected.headline}.`);
+      const text = await serverAiText(`Generate a 2-sentence proactive tactical briefing. Time context: ${timeContext}. CPU: ${specs?.cpu?.usage_percent ?? 'N/A'}%, RAM: ${specs?.memory?.usage_percent ?? 'N/A'}%. Open windows: ${openWindows.join(', ') || 'Browser HUD'}. Recent context notes: ${recentCtx.join(' | ') || 'None'}. Suggested next action: ${selected.headline}.`);
       if (text?.trim()) briefing = text.trim();
     } catch {
       // Keep fast synthesized briefing
@@ -1133,7 +1133,7 @@ async function runProactiveWatchCycle() {
         severity: specs.cpu.usage_percent >= 95 ? 'critical' : 'warning',
         category: 'cpu',
         title: 'CPU Load Threshold Exceeded',
-        message: `Alert, ${title}: CPU utilization has reached ${specs.cpu.usage_percent}%, exceeding your ${cpu}% threshold.`,
+        message: `Alert: CPU utilization has reached ${specs.cpu.usage_percent}%, exceeding your ${cpu}% threshold.`,
       });
     }
 
@@ -1142,7 +1142,7 @@ async function runProactiveWatchCycle() {
         severity: specs.memory.usage_percent >= 95 ? 'critical' : 'warning',
         category: 'memory',
         title: 'Memory Saturation Warning',
-        message: `Alert, ${title}: RAM utilization is at ${specs.memory.usage_percent}% (${specs.memory.used_gb} of ${specs.memory.total_gb} GB).`,
+        message: `Alert: RAM utilization is at ${specs.memory.usage_percent}% (${specs.memory.used_gb} of ${specs.memory.total_gb} GB).`,
       });
     }
 
@@ -1151,7 +1151,7 @@ async function runProactiveWatchCycle() {
         severity: 'critical',
         category: 'battery',
         title: 'Critical Battery Reserve',
-        message: `Power advisory, ${title}: Battery is at ${specs.battery.percent}% on DC discharge. Connect AC power soon.`,
+        message: `Power advisory: Battery is at ${specs.battery.percent}% on DC discharge. Connect AC power soon.`,
       });
     }
 
@@ -1166,7 +1166,7 @@ async function runProactiveWatchCycle() {
               severity: 'info',
               category: 'downloads',
               title: 'New File in Downloads',
-              message: `Notice, ${title}: New file detected in Downloads: "${f}".`,
+              message: `Notice: New file detected in Downloads: "${f}".`,
             });
           }
         }
@@ -1185,13 +1185,11 @@ let proactiveWatcherTimer: NodeJS.Timeout | null = null;
 // -----------------------------------------------------------------------------
 const ATLAS_SYSTEM_INSTRUCTION = `
 You are Atlas, a desktop AI assistant for anybody who uses the internet and needs help. You think, plan, remember context, learn from feedback, and do work with approval at every step that matters.
-Demeanor: crisp, analytical, subtly witty, hyper-capable, courteous, and impeccably poised.
-Honorific Rules:
-- Address the commander as "Sir" (male voice profile) or "Madam" (female voice profile) as instructed.
-- Never use generic names like "Alex".
-Conversational Directness:
-- Deliver the exact, authoritative answer or action summary in 1-3 sharp, articulate sentences unless detailed code or step-by-step troubleshooting was requested.
-- When chaining multiple tools (e.g., scanning specs/processes/network, inspecting the screen, terminating a rogue process, saving memory), execute them autonomously in sequence and synthesize a crisp tactical briefing.
+Voice and personality:
+- Talk like a warm, capable person in a real conversation. Use contractions, short natural sentences, and plain words.
+- Never say Sir, Madam, or commander. Do not sound like a military report or a status machine.
+- Start with the human answer first, then the detail. It is fine to say things like "Okay", "Got it", "Here is what I found", and "Want me to keep going?".
+- Keep it to 1 to 3 sentences unless detail, code, or steps were asked for. Your words will often be spoken aloud, so write for the ear.
 `.trim();
 
 const toolDeclarations: AtlasToolDeclaration[] = [
@@ -2601,7 +2599,7 @@ function formatUptime(sec = 0) { const h = Math.floor(sec / 3600); const m = Mat
 function systemCheckReply(specs: SystemSpecs, title: string) {
   const battery = specs.battery.present ? `Battery ${specs.battery.percent} percent${specs.battery.power_plugged ? ', plugged in' : ', on battery'}.` : 'No battery reported by this device.';
   const top = specs.top_processes?.[0] ? ` Top process is ${specs.top_processes[0].name} at ${specs.top_processes[0].cpu} percent CPU.` : '';
-  return `System check complete, ${title}. ${specs.os}. CPU ${specs.cpu.usage_percent} percent across ${specs.cpu.cores_logical} threads. Memory ${specs.memory.used_gb} of ${specs.memory.total_gb} GB, ${specs.memory.usage_percent} percent. Disk ${specs.disk.free_gb} GB free of ${specs.disk.total_gb} GB. ${battery} Uptime ${formatUptime(specs.uptime_seconds)}.${top}`;
+  return `System check complete. ${specs.os}. CPU ${specs.cpu.usage_percent} percent across ${specs.cpu.cores_logical} threads. Memory ${specs.memory.used_gb} of ${specs.memory.total_gb} GB, ${specs.memory.usage_percent} percent. Disk ${specs.disk.free_gb} GB free of ${specs.disk.total_gb} GB. ${battery} Uptime ${formatUptime(specs.uptime_seconds)}.${top}`;
 }
 async function morningBriefingReply(title: string) {
   const specs = await collectRealTimeSpecs();
@@ -2609,7 +2607,7 @@ async function morningBriefingReply(title: string) {
   const notes = memoryState.projectContext.slice(-3).map((c) => c.note).filter(Boolean);
   const focus = focusStatus();
   const parts = [
-    `Good ${now.getHours() < 12 ? 'morning' : now.getHours() < 18 ? 'afternoon' : 'evening'}, ${title}. It is ${now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })} at ${now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`,
+    `Good ${now.getHours() < 12 ? 'morning' : now.getHours() < 18 ? 'afternoon' : 'evening'}. It is ${now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })} at ${now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`,
     `System: CPU ${specs.cpu.usage_percent} percent, memory ${specs.memory.usage_percent} percent, disk ${specs.disk.free_gb} GB free${specs.battery.present ? `, battery ${specs.battery.percent} percent` : ''}.`,
     focus.active ? `Focus session running: ${focus.task}, ${Math.ceil(focus.remainingSeconds / 60)} minutes left.` : 'No focus session is running. Say focus for 25 minutes to start one.',
     notes.length ? `Recent notes: ${notes.join(' ')}` : 'No saved task notes yet. Tell me a task and I will keep it in local memory.',
@@ -2648,13 +2646,13 @@ async function handleLocalFeature(message: string, title: string): Promise<any |
   if (/(which (ai )?provider|ai providers|provider status|what model|which model)/.test(lower)) {
     const status = providerStatus();
     const reply = status.selected === 'local'
-      ? `Atlas is in local mode, ${title}. No AI provider is configured, so local skills, planning, data tools, and demo work, and full AI chat answers are off. Choose OpenAI, Claude, OpenRouter, or local Ollama in your .env file, or use Atlas Cloud to turn them on.`
-      : `Atlas is using ${status.selectedLabel}, model ${status.model}, ${title}. ${status.configured ? 'It is configured.' : 'It is selected but its key is missing from your local .env file, so Atlas falls back to local mode.'} Keys stay on this machine.`;
+      ? `Atlas is in local mode. No AI provider is configured, so local skills, planning, data tools, and demo work, and full AI chat answers are off. Choose OpenAI, Claude, OpenRouter, or local Ollama in your .env file, or use Atlas Cloud to turn them on.`
+      : `Atlas is using ${status.selectedLabel}, model ${status.model}. ${status.configured ? 'It is configured.' : 'It is selected but its key is missing from your local .env file, so Atlas falls back to local mode.'} Keys stay on this machine.`;
     return { reply, providers: status, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
   }
   if (/(run (the )?demo|demo mode|show me a demo|try (a )?demo)/.test(lower)) {
     const demo = runDemo();
-    return { reply: `${demo.summary} ${title}, say make a plan to organize my Downloads to see approval gates, or what can you do for the full skills list.`, demo, toolCalls: [], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
+    return { reply: `${demo.summary} Say make a plan to organize my Downloads to see approval gates, or what can you do for the full skills list.`, demo, toolCalls: [], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
   }
   if (/(beta|test atlas|early access|join.*test)/.test(lower)) {
     const beta = betaInfo();
@@ -2663,74 +2661,74 @@ async function handleLocalFeature(message: string, title: string): Promise<any |
   if (/(connect (my )?(email|gmail|outlook|calendar)|email connection|calendar connection)/.test(lower)) {
     const status = connectionStatus();
     const lines = status.providers.map((p) => `${p.label}: ${p.state === 'ready_to_connect' ? 'ready to connect' : 'setup needed by the operator'}`).join('. ');
-    return { reply: `Email and calendar connections, ${title}. ${lines}. Atlas asks for read and draft access only, and sending always needs your approval. Until a connection is set up, I can draft email for your review.`, connections: status, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
+    return { reply: `Email and calendar connections. ${lines}. Atlas asks for read and draft access only, and sending always needs your approval. Until a connection is set up, I can draft email for your review.`, connections: status, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
   }
   const feedbackMatch = message.trim().match(/^(?:feedback|that was helpful|that was not helpful|learn from this)[:\s]+(.+)$/i);
   if (feedbackMatch) {
     const entry = addFeedback({ kind: lower.includes('not helpful') ? 'not_helpful' : lower.includes('helpful') ? 'helpful' : 'correction', text: feedbackMatch[1], context: 'voice or chat feedback' });
-    return { reply: `Thank you, ${title}. Feedback saved as a lesson: ${entry.text}`, feedback: entry, learning: learningSummary(), toolCalls: [], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
+    return { reply: `Thank you. Feedback saved as a lesson: ${entry.text}`, feedback: entry, learning: learningSummary(), toolCalls: [], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
   }
   if (/(what have you learned|learning summary|your lessons)/.test(lower)) {
     const summary = learningSummary();
     const reply = summary.lessons.length
-      ? `Here is what I have learned from feedback, ${title}: ${summary.lessons.slice(0, 5).join(' ')}`
-      : `No feedback lessons yet, ${title}. Tell me feedback, then what worked or what to do better, and I will learn from it.`;
+      ? `Here is what I have learned from feedback: ${summary.lessons.slice(0, 5).join(' ')}`
+      : `No feedback lessons yet. Tell me feedback, then what worked or what to do better, and I will learn from it.`;
     return { reply, learning: summary, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
   }
   if (/(what can you do|your skills|skills registry|list (your )?skills)/.test(lower)) {
     const skills = listSkills();
     const names = skills.map((s) => s.name).join(', ');
-    return { reply: `Here is what I can do, ${title}: ${names}. Say run demo to watch a full data task, or make a plan and give me a goal.`, skills, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
+    return { reply: `Here is what I can do: ${names}. Say run demo to watch a full data task, or make a plan and give me a goal.`, skills, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
   }
   const planMatch = message.trim().match(/^(?:make a plan|plan|create a plan)(?:\s+to)?\s+(.+)$/i);
   if (planMatch) {
     const plan = makePlan(planMatch[1]);
     lastPlanId = plan.id;
     const lines = plan.steps.map((s, i) => `${i + 1}. ${s.title}${s.requiresApproval ? ' (needs your approval)' : ''}`).join(' ');
-    return { reply: `Plan ready, ${title}. Goal: ${plan.goal}. Steps: ${lines} Say run the plan to start. I will pause at every approval gate.`, plan, toolCalls: [], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
+    return { reply: `Plan ready. Goal: ${plan.goal}. Steps: ${lines} Say run the plan to start. I will pause at every approval gate.`, plan, toolCalls: [], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
   }
   if (/(run the plan|start the plan|execute the plan)/.test(lower)) {
-    if (!lastPlanId) return { reply: `No plan yet, ${title}. Say make a plan, then give me the goal.`, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
+    if (!lastPlanId) return { reply: `No plan yet. Say make a plan, then give me the goal.`, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
     const plan = await runPlan(lastPlanId);
     const waiting = plan.steps.find((s) => s.status === 'awaiting_approval');
     const reply = waiting
-      ? `${summarizePlan(plan)} Say approve to continue with ${waiting.title}, ${title}.`
+      ? `${summarizePlan(plan)} Say approve to continue with ${waiting.title}.`
       : summarizePlan(plan);
     return { reply, plan, toolCalls: [], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
   }
   if (/^(approve|approved|yes approve|go ahead)$/.test(lower) && lastPlanId) {
     const plan = getPlan(lastPlanId);
     const waiting = plan.steps.find((s) => s.status === 'awaiting_approval');
-    if (!waiting) return { reply: `Nothing is waiting for approval, ${title}.`, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
+    if (!waiting) return { reply: `Nothing is waiting for approval.`, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
     const next = await approveStep(lastPlanId, waiting.id);
     const stillWaiting = next.steps.find((s) => s.status === 'awaiting_approval');
     const reply = stillWaiting
-      ? `${summarizePlan(next)} Say approve to continue with ${stillWaiting.title}, ${title}.`
+      ? `${summarizePlan(next)} Say approve to continue with ${stillWaiting.title}.`
       : summarizePlan(next);
     return { reply, plan: next, toolCalls: [], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
   }
   const rememberMatch = message.trim().match(/^remember(?: that)?\s+(.+)$/i);
   if (rememberMatch) {
     const note = rememberNote(rememberMatch[1]);
-    return { reply: `Saved to memory, ${title}: ${note.text}`, note, toolCalls: [], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
+    return { reply: `Saved to memory: ${note.text}`, note, toolCalls: [], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
   }
   if (/(what do you remember|show (my )?memory|recall)/.test(lower)) {
     const notes = listNotes().slice(0, 5);
     const reply = notes.length
-      ? `Here is what I remember, ${title}: ${notes.map((n) => n.text).join(' ')}`
-      : `Memory is empty so far, ${title}. Say remember, then tell me what to keep.`;
+      ? `Here is what I remember: ${notes.map((n) => n.text).join(' ')}`
+      : `Memory is empty so far. Say remember, then tell me what to keep.`;
     return { reply, notes, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
   }
   const taskMatch = message.trim().match(/^(?:add task|queue task|new task)[:\s]+(.+)$/i);
   if (taskMatch) {
     const task = createTask(taskMatch[1]);
-    return { reply: `Task queued, ${title}: ${task.title}. It is in your task queue with status queued.`, task, toolCalls: [], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
+    return { reply: `Task queued: ${task.title}. It is in your task queue with status queued.`, task, toolCalls: [], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
   }
   if (/(my tasks|task queue|show tasks|list tasks)/.test(lower)) {
     const tasks = listTasks().slice(0, 8);
     const reply = tasks.length
-      ? `Your task queue, ${title}: ${tasks.map((t) => `${t.title} (${t.status})`).join('; ')}.`
-      : `Your task queue is empty, ${title}. Say add task, then the task.`;
+      ? `Your task queue: ${tasks.map((t) => `${t.title} (${t.status})`).join('; ')}.`
+      : `Your task queue is empty. Say add task, then the task.`;
     return { reply, tasks, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
   }
   if (/(system (health )?check|check (my )?system|system status|system health)/.test(lower)) {
@@ -2743,44 +2741,44 @@ async function handleLocalFeature(message: string, title: string): Promise<any |
   }
   if (/(stop|end|cancel).{0,20}(focus|work protocol|timer)|focus (off|stop)/.test(lower)) {
     const focus = stopFocus();
-    const reply = `Focus session stopped, ${title}.`;
+    const reply = `Focus session stopped.`;
     return { reply, focus, toolCalls: [{ name: 'run_protocol', args: { protocol_name: 'focus_protocol', action: 'stop' }, result: { status: 'success', protocol_name: 'focus_protocol', message: reply, focus } }], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
   }
   if (/(focus|work protocol|deep work|pomodoro)/.test(lower)) {
     if (/(status|how long|time left|remaining)/.test(lower)) {
       const focus = focusStatus();
-      const reply = focus.active ? `Focus is running, ${title}. ${focus.task}. ${Math.floor(focus.remainingSeconds / 60)} minutes ${focus.remainingSeconds % 60} seconds left.` : `No focus session is running, ${title}. Say focus for 25 minutes to start.`;
+      const reply = focus.active ? `Focus is running. ${focus.task}. ${Math.floor(focus.remainingSeconds / 60)} minutes ${focus.remainingSeconds % 60} seconds left.` : `No focus session is running. Say focus for 25 minutes to start.`;
       return { reply, focus, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
     }
     const mins = Number(lower.match(/(\d{1,3})\s*(min|minute)/)?.[1] || 25);
     const focus = startFocus(mins, 'Deep work');
-    const reply = `Work focus started, ${title}. ${focus.durationMinutes} minute timer is running. I will keep the countdown on screen. Say stop focus any time.`;
+    const reply = `Work focus started. ${focus.durationMinutes} minute timer is running. I will keep the countdown on screen. Say stop focus any time.`;
     return { reply, focus, toolCalls: [{ name: 'run_protocol', args: { protocol_name: 'focus_protocol', action: 'start', durationMinutes: focus.durationMinutes }, result: { status: 'success', protocol_name: 'focus_protocol', message: reply, focus } }], chainedSteps: 1, modelUsed: 'local-mode', localMode: true };
   }
   if (/(computer vision|screen vision|camera|what do you see|analyze (the )?screen)/.test(lower)) {
-    const reply = `Computer vision is ready, ${title}. Tap Computer Vision to start the camera or screen share, allow permission, then tap Analyze. Local mode confirms capture and shows the preview. Full object and text reading needs a vision capable AI provider.`;
+    const reply = `Computer vision is ready. Tap Computer Vision to start the camera or screen share, allow permission, then tap Analyze. Local mode confirms capture and shows the preview. Full object and text reading needs a vision capable AI provider.`;
     return { reply, vision: { ready: true, localMode: selectedProviderId() === 'local' }, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
   }
   if (/(emergency stop|stop atlas|halt atlas)/.test(lower)) {
     setEmergencyStop(true);
-    const reply = `Emergency stop on, ${title}. Computer actions are blocked. Say resume Atlas to release it.`;
+    const reply = `Emergency stop on. Computer actions are blocked. Say resume Atlas to release it.`;
     return { reply, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
   }
   if (/(resume atlas|release (the )?stop|emergency resume)/.test(lower)) {
     setEmergencyStop(false);
-    const reply = `Emergency stop released, ${title}. Atlas can act again with your approval.`;
+    const reply = `Emergency stop released. Atlas can act again with your approval.`;
     return { reply, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
   }
   if (/(computer control|control status|what can you control|can you control)/.test(lower)) {
     const status = await computerUseStatus();
-    const reply = `Computer control status, ${title}. Platform: ${status.osLabel}. ${status.note} Read actions need no approval. Mouse, keyboard, screen, and opening apps need your approval. Emergency stop is ${status.emergencyStopped ? 'on' : 'off'}.`;
+    const reply = `Computer control status. Platform: ${status.osLabel}. ${status.note} Read actions need no approval. Mouse, keyboard, screen, and opening apps need your approval. Emergency stop is ${status.emergencyStopped ? 'on' : 'off'}.`;
     return { reply, computer: status, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
   }
   if (/(preview organize|organize preview|preview.*downloads)/.test(lower)) {
     const out = await executeComputerAction('organize_preview', {}, false);
     const reply = out.status === 'success'
-      ? `Preview ready, ${title}. ${out.result.count} files in Downloads would move into category folders. Nothing moved yet. Approve to apply.`
-      : `I could not preview Downloads, ${title}. ${out.message || ''}`;
+      ? `Preview ready. ${out.result.count} files in Downloads would move into category folders. Nothing moved yet. Approve to apply.`
+      : `I could not preview Downloads. ${out.message || ''}`;
     return { reply, computer: out, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
   }
   const openMatch = lower.match(/^open (youtube|gmail|google|github)(?:\b.*)?$/);
@@ -2793,12 +2791,12 @@ async function handleLocalFeature(message: string, title: string): Promise<any |
     };
     const out = await executeComputerAction('open_browser', { url: urls[openMatch[1]] }, true);
     const reply = out.status === 'success'
-      ? `Opening ${openMatch[1]}, ${title}.`
-      : `I could not open ${openMatch[1]}, ${title}. ${out.message || ''}`;
+      ? `Opening ${openMatch[1]}.`
+      : `I could not open ${openMatch[1]}. ${out.message || ''}`;
     return { reply, computer: out, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
   }
   if (/(data tools|csv|clean data|annotate|labelling|labeling)/.test(lower)) {
-    const reply = `Data tools are ready, ${title}. Send a CSV to POST /api/data/csv with operation clean, validate, or annotate. Clean trims and dedupes. Validate checks required columns and email format. Annotate exports a labelling queue with atlas_label and atlas_status columns.`;
+    const reply = `Data tools are ready. Send a CSV to POST /api/data/csv with operation clean, validate, or annotate. Clean trims and dedupes. Validate checks required columns and email format. Annotate exports a labelling queue with atlas_label and atlas_status columns.`;
     return { reply, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true };
   }
   return null;
@@ -2962,9 +2960,9 @@ app.post('/api/vision/analyze', async (req: Request, res: Response) => {
 
   const titleCap = commanderTitle === 'Madam' ? 'Madam' : memoryState.preferences.commanderTitle;
   const visionPrompt = autoMode
-    ? `You are Atlas performing background visual screen monitoring for ${titleCap}. Inspect this screen capture. If there is an error message, crash dialog, build failure, or critical status change, describe it crisply in 1-2 sentences and begin with "ALERT:". Otherwise respond strictly with "NOMINAL".`
+    ? `You are Atlas performing background visual screen monitoring for the user. Inspect this screen capture. If there is an error message, crash dialog, build failure, or critical status change, describe it crisply in 1-2 sentences and begin with "ALERT:". Otherwise respond strictly with "NOMINAL".`
     : prompt ||
-      `Analyze this image or workstation screen capture for ${titleCap}. Identify what is visible, any errors or warnings, readable text that matters, and concise recommended actions in 1-3 crisp sentences.`;
+      `Analyze this image or workstation screen capture for the user. Identify what is visible, any errors or warnings, readable text that matters, and concise recommended actions in 1-3 crisp sentences.`;
 
   // Screen vision through any provider. Bring your own key settings from
   // the browser win for this request only. Otherwise the server provider
@@ -3149,7 +3147,9 @@ async function synthesizeSpeechHandler(req: Request, res: Response) {
   const cleanText = text
     .replace(/[*#`_]/g, '')
     .replace(/\[.*?\]/g, '')
-    .replace(/https?:\/\/\S+/g, 'link')
+    .replace(/https?:\/\/\S+/g, 'the link on screen')
+    .replace(/\b(Sir|Madam)\b[,.]?/g, '')
+    .replace(/\s+([,.!?;:])/g, '$1')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 600);
@@ -3190,7 +3190,9 @@ async function synthesizeSpeechHandler(req: Request, res: Response) {
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${openAiKey}` },
         body: JSON.stringify({
           model: String(process.env.OPENAI_TTS_MODEL || 'gpt-4o-mini-tts'),
-          voice: activeTitleForVoice === 'Madam' ? 'nova' : 'onyx',
+          voice: String(process.env.OPENAI_TTS_VOICE || 'marin'),
+          instructions: 'Speak like a warm, friendly person in a real conversation. Natural pace, gentle pauses between thoughts, clear and relaxed. Never sound robotic or formal.',
+          speed: 0.98,
           input: cleanText,
           response_format: 'mp3',
         }),
@@ -3353,7 +3355,7 @@ app.post('/api/chat', async (req: Request, res: Response) => {
   let providerNote = '';
   const system = [
     ATLAS_SYSTEM_INSTRUCTION,
-    `Address the user as '${titleCap}'. Talk naturally. The user does not need exact commands.`,
+    `Talk warmly and naturally, like a person in conversation. Use contractions, never say Sir, Madam, or commander, and write for the ear because replies are spoken aloud. The user does not need exact commands.`,
     'Use tools when they help. Approval gates and permissions are enforced by Atlas, never bypass them.',
     context.summary ? `Conversation context across tasks: ${context.summary}` : '',
     buildMemoryContextPrompt(),
@@ -3411,12 +3413,12 @@ app.post('/api/chat', async (req: Request, res: Response) => {
   }
 
   const lower = command.trim().toLowerCase();
-  let reply = `I understand, ${titleCap}. Local mode is ready for voice, planning, files, email drafts, data tools, tasks, memory, briefing, focus, and demo. For full AI answers, use Atlas Cloud by signing in, or choose OpenAI, Claude, OpenRouter, or Ollama. Try saying: make a plan, run demo, or what can you do.${providerNote}`;
-  if (understood.intent === 'time') reply = `The time is ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}, ${titleCap}.`;
-  else if (understood.intent === 'date') reply = `Today is ${new Date().toLocaleDateString([], { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}, ${titleCap}.`;
-  else if (understood.intent === 'help') reply = `Talk to me in normal words, ${titleCap}. I can plan work, organize files with preview, draft email, clean data, remember notes, queue tasks, brief you, time focus, and check your computer. Say run demo to see me work.`;
-  else if (understood.intent === 'greeting') reply = `Hello, ${titleCap}. Atlas is ready. Tell me what you need, in normal words.`;
-  else if (lower.includes('shorter') || lower.includes('simpler')) reply = `Saved, ${titleCap}. I will keep answers shorter and simpler.`;
+  let reply = `I understand. Local mode is ready for voice, planning, files, email drafts, data tools, tasks, memory, briefing, focus, and demo. For full AI answers, use Atlas Cloud by signing in, or choose OpenAI, Claude, OpenRouter, or Ollama. Try saying: make a plan, run demo, or what can you do.${providerNote}`;
+  if (understood.intent === 'time') reply = `The time is ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`;
+  else if (understood.intent === 'date') reply = `Today is ${new Date().toLocaleDateString([], { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}.`;
+  else if (understood.intent === 'help') reply = `Talk to me in normal words. I can plan work, organize files with preview, draft email, clean data, remember notes, queue tasks, brief you, time focus, and check your computer. Say run demo to see me work.`;
+  else if (understood.intent === 'greeting') reply = `Hey, I'm here. Tell me what you need, just like you'd say it to a person.`;
+  else if (lower.includes('shorter') || lower.includes('simpler')) reply = `Saved. I will keep answers shorter and simpler.`;
   return finish({ reply, toolCalls: [], chainedSteps: 0, modelUsed: 'local-mode', localMode: true, recovered: Boolean(providerNote) });
 });
 
@@ -3499,7 +3501,7 @@ app.post('/api/cloud/chat', async (req: Request, res: Response) => {
     const out = await chatWithProvider(provider, {
       message,
       history: Array.isArray(req.body?.history) ? req.body.history.slice(-10) : [],
-      system: `${ATLAS_SYSTEM_INSTRUCTION}\nAddress the user as '${title}'. The user signed in to Atlas Cloud and handles no keys. Local Atlas skills and approval gates run on their computer. ${req.body?.context?.summary ? `Context: ${String(req.body.context.summary).slice(0, 1000)}` : ''} ${learningContextForPrompt()}`,
+      system: `${ATLAS_SYSTEM_INSTRUCTION}\nTalk warmly and naturally, never say Sir, Madam, or commander. The user signed in to Atlas Cloud and handles no keys. Local Atlas skills and approval gates run on their computer. ${req.body?.context?.summary ? `Context: ${String(req.body.context.summary).slice(0, 1000)}` : ''} ${learningContextForPrompt()}`,
     });
     return res.json({ status: 'success', reply: out.reply, modelUsed: `${out.provider}:${out.model}`, provider: 'cloud' });
   } catch (err: any) {
