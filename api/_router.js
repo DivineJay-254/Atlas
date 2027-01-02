@@ -66,27 +66,27 @@ async function chat(req, res) {
     workingStatus: { label: 'Done', elapsedMs: Date.now() - startedAt },
   });
 
-  if (/^(hi|hello|hey)\b/.test(lower)) return done({ reply: `Hello, ${title}. Talk to me in normal words. I can brief you, time focus, run the demo, and help online. Local Atlas can also control your computer with approval.`, toolCalls: [], modelUsed: 'local-mode' });
-  if (/^(thank you|thanks)\b/.test(lower)) return done({ reply: `You are welcome, ${title}. Tell me the next thing and I will keep going.`, toolCalls: [], modelUsed: 'local-mode' });
-  if (/\bwhat time\b|\btime is it\b/.test(lower)) return done({ reply: `It is ${new Date().toLocaleTimeString('en-CA', { timeZone: 'America/Halifax' })} in Halifax, ${title}.`, toolCalls: [], modelUsed: 'local-mode' });
-  if (/\bwhere were we\b|\bwhat were we doing\b/.test(lower)) return done({ reply: contextSummary ? `Here is where we are, ${title}. ${contextSummary}` : `We are starting fresh, ${title}. Tell me your goal in normal words.`, toolCalls: [], modelUsed: 'local-mode' });
+  if (/^(hi|hello|hey)\b/.test(lower)) return done({ reply: `Hey, good to see you. Just tell me what you need in your own words. I can brief you, time your focus, or run a quick demo here, and local Atlas can help on your computer too, always with your okay first.`, toolCalls: [], modelUsed: 'local-mode' });
+  if (/^(thank you|thanks)\b/.test(lower)) return done({ reply: `You're welcome. What's next? I'm happy to keep going.`, toolCalls: [], modelUsed: 'local-mode' });
+  if (/\bwhat time\b|\btime is it\b/.test(lower)) return done({ reply: `It is ${new Date().toLocaleTimeString('en-CA', { timeZone: 'America/Halifax' })} in Halifax.`, toolCalls: [], modelUsed: 'local-mode' });
+  if (/\bwhere were we\b|\bwhat were we doing\b/.test(lower)) return done({ reply: contextSummary ? `Here is where we are. ${contextSummary}` : `We are starting fresh. Tell me your goal in normal words.`, toolCalls: [], modelUsed: 'local-mode' });
   if (/(which (ai )?provider|ai providers|provider status|what model|which model)/.test(lower)) {
     const s = hostedProviderStatus();
-    return done({ reply: s.selected === 'local' ? `Atlas hosted copy is in local mode, ${title}. Providers are OpenAI, Atlas Cloud, OpenRouter, Claude, Ollama, and local. Atlas Cloud is recommended: sign in, no key.` : `Atlas is using ${s.selectedLabel}, model ${s.model}, ${title}.`, providers: s, toolCalls: [], modelUsed: 'local-mode' });
+    return done({ reply: s.selected === 'local' ? `Atlas hosted copy is in local mode. Providers are OpenAI, Atlas Cloud, OpenRouter, Claude, Ollama, and local. Atlas Cloud is recommended: sign in, no key.` : `Atlas is using ${s.selectedLabel}, model ${s.model}.`, providers: s, toolCalls: [], modelUsed: 'local-mode' });
   }
   if (/(run (the )?demo|demo mode)/.test(lower)) { const demo = demoResult(); return done({ reply: demo.summary, demo, toolCalls: [], modelUsed: 'local-mode' }); }
-  if (/(what can you do|your skills|list (your )?skills)/.test(lower)) return done({ reply: `Here is what I can do, ${title}: ${hostedSkills.join(', ')}. Talk in normal words. Say run demo to watch a full task.`, skills: hostedSkills, toolCalls: [], modelUsed: 'local-mode' });
-  if (/(make a plan|plan to|run the plan)/.test(lower)) return done({ reply: `Planning with approval gates runs in local Atlas, ${title}. This hosted copy cannot see your screen or control your computer. Run Atlas locally, then tell me your goal in normal words.`, mode: 'vercel', localComputer: false, toolCalls: [], modelUsed: 'local-mode' });
-  if (/(system| cpu| ram|memory)/.test(lower)) return done({ reply: `System check, ${title}. ${hostedNote} Your browser can still show core count, device memory estimate, battery if available, and online status in the header.`, mode: 'vercel', localComputer: false, specs: null, toolCalls: [], modelUsed: 'local-mode' });
+  if (/(what can you do|your skills|list (your )?skills)/.test(lower)) return done({ reply: `Here is what I can do: ${hostedSkills.join(', ')}. Talk in normal words. Say run demo to watch a full task.`, skills: hostedSkills, toolCalls: [], modelUsed: 'local-mode' });
+  if (/(make a plan|plan to|run the plan)/.test(lower)) return done({ reply: `Planning with approval gates runs in local Atlas. This hosted copy cannot see your screen or control your computer. Run Atlas locally, then tell me your goal in normal words.`, mode: 'vercel', localComputer: false, toolCalls: [], modelUsed: 'local-mode' });
+  if (/(system| cpu| ram|memory)/.test(lower)) return done({ reply: `System check. ${hostedNote} Your browser can still show core count, device memory estimate, battery if available, and online status in the header.`, mode: 'vercel', localComputer: false, specs: null, toolCalls: [], modelUsed: 'local-mode' });
   if (lower.includes('briefing')) return done({ reply: briefing(), mode: 'vercel', specs: null, toolCalls: [], modelUsed: 'local-mode' });
   if (lower.includes('focus') || lower.includes('work protocol')) {
     const stop = lower.includes('stop');
     const minutes = Number(lower.match(/(\d{1,3})\s*(min|minute)/)?.[1] || 25);
     const focus = focusFrom(stop ? { action: 'stop' } : { durationMinutes: minutes });
-    return done({ reply: stop ? `Focus stopped, ${title}.` : `Work focus started, ${title}. ${focus.durationMinutes} minute timer is running in your browser.`, focus, toolCalls: [], modelUsed: 'local-mode' });
+    return done({ reply: stop ? `Okay, focus timer stopped.` : `Okay, focus time. I've set ${focus.durationMinutes} minutes for you.`, focus, toolCalls: [], modelUsed: 'local-mode' });
   }
-  if (/(computer control|control status|emergency stop|organize|preview.*downloads|data tools)/.test(lower)) return done({ reply: `Computer control needs Atlas running locally on your computer, ${title}. This hosted copy cannot see your screen, move your mouse, type, or organize your files. Run Atlas locally on Windows, macOS, or full Linux for full control.`, mode: 'vercel', localComputer: false, toolCalls: [], modelUsed: 'local-mode' });
-  if (/(vision|camera|screen)/.test(lower)) return done({ reply: `Computer vision is ready, ${title}. Tap Computer Vision, allow camera or screen share, then tap Analyze. Hosted fallback confirms capture. Object naming needs OpenAI, Atlas Cloud, Claude, or OpenRouter configured.`, toolCalls: [], modelUsed: 'local-mode' });
+  if (/(computer control|control status|emergency stop|organize|preview.*downloads|data tools)/.test(lower)) return done({ reply: `For that part, Atlas needs to be running right on your computer. From this hosted copy I can't see your screen or move your mouse. Run Atlas locally on Windows, macOS, or full Linux, and I can help hands on, with your okay at each step.`, mode: 'vercel', localComputer: false, toolCalls: [], modelUsed: 'local-mode' });
+  if (/(vision|camera|screen)/.test(lower)) return done({ reply: `I'm ready to look. Tap Computer Vision, allow your camera or screen, then tap Analyze and I'll tell you what I see.`, toolCalls: [], modelUsed: 'local-mode' });
 
   let providerNote = '';
   try {
@@ -101,7 +101,7 @@ async function chat(req, res) {
     providerNote = ` ${String(err?.message || err)} I recovered in local mode instead of stopping.`;
   }
   return done({
-    reply: `I understand, ${title}. In this hosted copy I can run the demo, briefing, focus timer, and vision capture now. For full AI answers, use Atlas Cloud by signing in, or configure OpenAI, Claude, or OpenRouter. Computer control needs Atlas running locally.${providerNote}`,
+    reply: `Got it. Here in the hosted copy I can run the demo, give you a briefing, time your focus, and look at a camera capture. For fuller answers, sign in with Atlas Cloud, or connect OpenAI, Claude, or OpenRouter. And for hands on help on your computer, run Atlas locally.${providerNote}`,
     toolCalls: [], modelUsed: 'local-mode', recovered: Boolean(providerNote),
     originalMessage: original,
   });
@@ -252,7 +252,7 @@ function telemetryLive(req, res) { send(res, { ...hostedSystem(), alerts: [] });
 // Otherwise 503 and the browser speech fallback speaks, with no key needed.
 async function ttsSpeak(req, res) {
   if (req.method !== 'POST') return send(res, { error: 'POST required' }, 405);
-  const text = String(req.body?.text || '').replace(/[*#`_]/g, '').replace(/\s+/g, ' ').trim().slice(0, 600);
+  const text = String(req.body?.text || '').replace(/[*#`_]/g, '').replace(/\b(Sir|Madam)\b[,.]?/g, '').replace(/\s+([,.!?;:])/g, '$1').replace(/\s+/g, ' ').trim().slice(0, 900);
   if (!text) return send(res, { error: 'Text required' }, 400);
   const settings = req.body?.providerSettings || {};
   const provider = String(settings.provider || '').toLowerCase();
@@ -273,7 +273,7 @@ async function ttsSpeak(req, res) {
       const speech = await fetch('https://api.openai.com/v1/audio/speech', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${openAiKey}` },
-        body: JSON.stringify({ model: process.env.OPENAI_TTS_MODEL || 'gpt-4o-mini-tts', voice: title === 'Madam' ? 'nova' : 'onyx', input: text, response_format: 'mp3' }),
+        body: JSON.stringify({ model: process.env.OPENAI_TTS_MODEL || 'gpt-4o-mini-tts', voice: process.env.OPENAI_TTS_VOICE || 'marin', instructions: 'Speak like a warm, friendly person in a real conversation. Natural pace, gentle pauses between thoughts, clear and relaxed. Never sound robotic or formal.', speed: 0.98, input: text, response_format: 'mp3' }),
       });
       if (speech.ok) {
         res.setHeader('Content-Type', 'audio/mpeg');

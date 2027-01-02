@@ -34,7 +34,7 @@ export function normalizeSpeech(input) {
   return text.trim();
 }
 
-export const hostedNote = 'CPU and RAM for your computer need Atlas running locally on that computer. This hosted copy on Vercel cannot see your Chromebook.';
+export const hostedNote = "I can't see your computer's CPU or memory from this hosted copy, so for that part you'd run Atlas right on your computer.";
 export function hostedSystem() {
   return {
     status: 'success',
@@ -63,7 +63,7 @@ export function focusFrom(body = {}) {
 }
 export function briefing() {
   const now = new Date();
-  return `Morning briefing. It is ${now.toLocaleString('en-CA', { timeZone: 'America/Halifax' })} in Halifax. ${hostedNote} Email, calendar, and weather are not connected in this hosted copy. Focus timer and computer vision capture work in your browser.`;
+  return `Here's your briefing. It is ${now.toLocaleString('en-CA', { timeZone: 'America/Halifax' })} in Halifax. ${hostedNote} Email, calendar, and weather are not connected in this hosted copy. Focus timer and computer vision capture work in your browser.`;
 }
 export const hostedSkills = [
   'Voice conversation', 'Morning briefing', 'Focus timer', 'Computer vision',
@@ -148,7 +148,7 @@ export async function hostedProviderChat(message, title, override = null, histor
   const model = String(override?.model || '').trim().slice(0, 200) || envOf('ATLAS_MODEL') || envOf(def.modelEnv) || def.def;
   if (def.keyEnv && !key) throw new Error(`${def.label} is selected but no key was provided. Paste your key in Atlas Settings, or set ${def.keyEnv} in the server environment. Falling back to local mode.`);
   if (id === 'ollama') throw new Error('Ollama runs on your own computer, so a hosted Atlas copy cannot reach it. Run Atlas locally with Ollama, or choose a cloud provider here. Falling back to local mode.');
-  const system = `You are Atlas, a desktop AI assistant for anybody who uses the internet. Address the user as '${title}'. Be clear, brief, and honest about limits. This hosted copy cannot control the user's computer. Local Atlas can, with approval gates.${contextSummary ? ` Context: ${String(contextSummary).slice(0, 1000)}` : ''}`;
+  const system = `You are Atlas, a desktop AI assistant for anybody who uses the internet. Talk warmly and naturally, like a person in conversation. Use contractions and short sentences. Never say Sir, Madam, or commander. Be clear, brief, and honest about limits. Your words may be spoken aloud, so write for the ear. This hosted copy cannot control the user's computer. Local Atlas can, with approval gates.${contextSummary ? ` Context: ${String(contextSummary).slice(0, 1000)}` : ''}`;
   const turns = (Array.isArray(history) ? history : []).slice(-10).filter((h) => String(h?.content || '').trim()).map((h) => ({ role: h.role === 'assistant' ? 'assistant' : 'user', content: String(h.content).slice(0, 2000) }));
   if (id === 'anthropic') {
     const res = await fetchWithRetry(`${def.base}/messages`, {
